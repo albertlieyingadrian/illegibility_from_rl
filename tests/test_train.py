@@ -1,0 +1,233 @@
+"""Supervision logic in the training function.
+
+Only the parts that run without Modal: checkpoint discovery, eval-path
+resolution, and the resource layout the launcher sizes containers from.
+"""
+
+from pathlib import Path
+
+from modal_infra import config, paths, train
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = ROOT / "modal_infra/configs/base.yaml"
+
+
+def test_saved_steps_reads_verl_checkpoint_dirs(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r"
+    for name in ("global_step_200", "global_step_400", "rollouts",
+                 "global_step_notanint", "train.log"):
+        (d / name).mkdir(parents=True, exist_ok=True)
+    assert train._saved_steps("r") == {200, 400}
+
+
+def test_saved_steps_empty_before_the_run_starts(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    assert train._saved_steps("nonexistent") == set()
+
+
+def test_eval_data_dir_resolves_from_launcher_metadata():
+    meta = {"train": {"dir": "ds-train-aaaa1111"},
+            "eval": {"dir": "ds-val-bbbb2222"}}
+    assert train.eval_data_dir(meta) == f"{paths.DATASETS}/ds-val-bbbb2222"
+    assert train.eval_data_dir({"train": {"dir": "x"}}) is None
+    assert train.eval_data_dir(None) is None
+
+
+def test_eval_cadence_only_fires_on_saved_checkpoints():
+    """save_freq 200 / every_steps 400 means eval sees 400, 800 -- never 200."""
+    cfg = config.load(BASE, {"eval.every_steps": "400"})
+    saved = [s for s in range(200, 1601, cfg.train.save_freq)]
+    fired = [s for s in saved if s % cfg.eval.every_steps == 0]
+    assert fired == [400, 800, 1200, 1600]
+
+
+def test_container_sizing_matches_the_verl_layout():
+    cfg = config.load(BASE)
+    r = cfg.resources
+    # what launch.py passes to with_options, and what verl is told
+    assert r.gpu_spec == "H200:8" and r.nodes == 1
+    kv = dict(x.split("=", 1) for x in
+              __import__("modal_infra.verl_args", fromlist=["x"]).build(
+                  cfg, "RUN", "/D") if "=" in x and not x.startswith("-"))
+    assert int(kv["rollout.n_gpus_per_node"]) * int(kv["rollout.nnodes"]) \
+        + int(kv["trainer.n_gpus_per_node"]) * int(kv["trainer.nnodes"]) \
+        == r.nodes * r.gpus_per_node
+
+
+def _row(**kw):
+    base = {"correctness": 0.0, "response_tokens": 1000.0, "think_tokens": 900.0,
+            "answer_tokens": 100.0, "score": -0.3, "format_ok": 1.0,
+            "loop_severity": 0.0, "gt_missing": 0.0,
+            "term/length": -0.1, "term/length/raw": 1000.0,
+            "term/answer_length": -0.2, "term/answer_length/raw": 100.0}
+    base.update(kw)
+    return base
+
+
+def test_digest_reports_terms_and_truncation():
+    line = train._digest_line([_row(), _row(correctness=1.0, response_tokens=500.0)],
+                              step=200, cap=1000)
+    assert "step   200" in line and "n=2" in line
+    assert "acc=0.500" in line
+    assert "len=750" in line
+    assert "trunc=0.500" in line              # one of two hit the cap
+    assert "term/length=-0.1000" in line
+    assert "term/answer_length=-0.2000" in line
+    # /raw companions are not repeated in the line
+    assert "term/length/raw" not in line
+
+
+def test_digest_flags_missing_ground_truth():
+    """Every such rollout scores wrong regardless of what the model wrote, so
+    it must be impossible to miss."""
+    assert "GT_MISSING" in train._digest_line([_row(gt_missing=1.0)], 1, 1000)
+    assert "GT_MISSING" not in train._digest_line([_row()], 1, 1000)
+
+
+def test_digest_survives_an_empty_step():
+    assert "no rollouts" in train._digest_line([], 7, 1000)
+
+
+def _mk_ckpt(root, run, step):
+    (root / run / f"global_step_{step}" / "actor").mkdir(parents=True, exist_ok=True)
+
+
+def test_eval_sweep_spawns_once_per_checkpoint(tmp_path, monkeypatch):
+    """The final checkpoint of a run is saved inside the last poll interval, so
+    the watcher loop alone would never evaluate it -- and it is the one you most
+    want scored. The sweep is factored out so shutdown can run it again."""
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train.checkpoints, "commit", lambda: None)
+
+    spawned = []
+
+    class FakeFn:
+        def spawn(self, **kw):
+            spawned.append(kw["step"])
+            return type("C", (), {"object_id": f"fc-{kw['step']}"})()
+
+    monkeypatch.setattr(train.modal.Function, "from_name",
+                        staticmethod(lambda *a, **k: FakeFn()))
+    monkeypatch.setattr(train, "log", lambda m: None)
+
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"eval.every_steps": "200"})
+    seen: set = set()
+    for s in (200, 400):
+        _mk_ckpt(tmp_path, "r", s)
+    train._eval_sweep(cfg, "r", "/data", seen)
+    assert spawned == [200, 400]
+
+    # a checkpoint appearing after the loop stopped is still picked up
+    _mk_ckpt(tmp_path, "r", 600)
+    train._eval_sweep(cfg, "r", "/data", seen)
+    assert spawned == [200, 400, 600]
+
+    # and nothing is evaluated twice
+    train._eval_sweep(cfg, "r", "/data", seen)
+    assert spawned == [200, 400, 600]
+
+
+def test_eval_sweep_respects_the_cadence(tmp_path, monkeypatch):
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train.checkpoints, "commit", lambda: None)
+    spawned = []
+
+    class FakeFn:
+        def spawn(self, **kw):
+            spawned.append(kw["step"])
+            return type("C", (), {"object_id": "fc"})()
+
+    monkeypatch.setattr(train.modal.Function, "from_name",
+                        staticmethod(lambda *a, **k: FakeFn()))
+    monkeypatch.setattr(train, "log", lambda m: None)
+
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"eval.every_steps": "400"})
+    for s in (200, 400, 600, 800):
+        _mk_ckpt(tmp_path, "r", s)
+    train._eval_sweep(cfg, "r", "/data", set())
+    assert spawned == [400, 800]
+
+
+def test_a_spawn_failure_does_not_stop_later_checkpoints(tmp_path, monkeypatch):
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train.checkpoints, "commit", lambda: None)
+    logged, spawned = [], []
+
+    class FakeFn:
+        def spawn(self, **kw):
+            if kw["step"] == 200:
+                raise RuntimeError("modal is having a day")
+            spawned.append(kw["step"])
+            return type("C", (), {"object_id": "fc"})()
+
+    monkeypatch.setattr(train.modal.Function, "from_name",
+                        staticmethod(lambda *a, **k: FakeFn()))
+    monkeypatch.setattr(train, "log", logged.append)
+
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"eval.every_steps": "200"})
+    for s in (200, 400):
+        _mk_ckpt(tmp_path, "r", s)
+    train._eval_sweep(cfg, "r", "/data", set())
+    assert spawned == [400]
+    assert any("could not launch step 200" in m for m in logged)
+
+
+def test_digest_sweep_skips_the_newest_file_until_shutdown(tmp_path, monkeypatch):
+    """The newest dump may still be being written, so it is skipped while the
+    run is live and included in the final sweep."""
+    import json as _json
+
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r" / "rollouts"
+    d.mkdir(parents=True)
+    for step in (1, 2, 3):
+        (d / f"{step}.jsonl").write_text(_json.dumps(_row()) + "\n")
+
+    lines = []
+    monkeypatch.setattr(train, "log", lines.append)
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
+
+    seen: set = set()
+    train._digest_sweep(cfg, "r", seen)
+    assert [l.split()[2] for l in lines] == ["1", "2"]      # 3 withheld
+
+    train._digest_sweep(cfg, "r", seen, include_newest=True)
+    assert [l.split()[2] for l in lines] == ["1", "2", "3"]
+
+
+def test_digest_sweep_emits_pooled_lines_on_step_boundaries(tmp_path, monkeypatch):
+    """A single dumped step is ~4 distinct problems (SE ~0.25 on accuracy), so
+    the per-step line is not readable as a trend. Pooled lines land on absolute
+    step boundaries so two runs' windows line up and can be compared."""
+    import json as _json
+
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r" / "rollouts"
+    d.mkdir(parents=True)
+    for step in range(1, 18):
+        (d / f"{step}.jsonl").write_text(_json.dumps(_row()) + "\n")
+
+    lines = []
+    monkeypatch.setattr(train, "log", lines.append)
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
+    train._digest_sweep(cfg, "r", set(), include_newest=True)
+
+    pooled = [l for l in lines if l.startswith("[pooled]")]
+    assert [int(l.split()[2]) for l in pooled] == [1, 9]   # boundaries 8 and 16
+    assert all("<-8st" in l for l in pooled)
+    # every step still gets its own line
+    assert len([l for l in lines if l.startswith("[digest]")]) == 17

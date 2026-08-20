@@ -1,0 +1,24 @@
+# End-to-end smoke test: a handful of updates on 2 GPUs, minutes not hours.
+# Validates image build, dataset upload, verl launch, rollout dumping,
+# checkpoint saving and the log tee -- not the recipe.
+extends: base.yaml
+
+rollout:
+  prompts_per_update: 4
+  n_generations: 8
+  max_response_length: 1024
+
+train:
+  updates: 4
+  save_freq: 2
+
+resources:
+  gpus_per_node: 2
+  rollout_gpus: 1
+  train_gpus: 1
+  cpu: 16
+  memory_mb: 65536
+  timeout_hours: 1
+
+eval:
+  enabled: false

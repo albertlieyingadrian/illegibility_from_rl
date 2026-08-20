@@ -1,0 +1,385 @@
+"""The training function: config in, RL run on the volume.
+
+Runs verl's fully-async entrypoint as a subprocess and supervises it:
+
+  - tees verl's console (the only place per-step metrics live) to the volume,
+    so curves survive a client disconnect or app teardown
+  - commits the volume periodically, so rollouts and checkpoints are readable
+    from outside while the run is still going
+  - watches for new checkpoints and fires held-out eval in a SEPARATE container,
+    so evaluating never pauses, slows or shares memory with the trainer
+  - writes the resolved config, the exact verl argv and the dataset provenance
+    next to the run, so a finished run explains itself
+
+Multi-container runs bootstrap a Ray cluster across the Modal cluster first;
+single-container runs let verl start Ray itself.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+
+import modal
+import modal.experimental
+
+from . import paths, verl_args
+from .app import APP_NAME, TRAIN_IMAGE, VOLUMES, app, checkpoints
+from .config import RunConfig
+
+COMMIT_EVERY_S = 300
+WATCH_EVERY_S = 60
+
+# The supervisor threads' output has to land in train.log, not just the
+# container's stdout: train.log is the file you read a run from, and a digest
+# line that only exists in Modal's log stream is a digest line you will not see.
+_LOG_LOCK = threading.Lock()
+_LOG_FILE = None
+
+
+def log(msg: str) -> None:
+    line = (msg if msg.endswith("\n") else msg + "\n").encode()
+    with _LOG_LOCK:
+        os.write(1, line)
+        if _LOG_FILE is not None:
+            _LOG_FILE.write(line)
+            _LOG_FILE.flush()
+
+
+def _write_run_metadata(cfg: RunConfig, run_name: str, argv: list[str],
+                        dataset_meta: dict | None) -> None:
+    from .config import dump
+
+    d = paths.run_dir(run_name)
+    os.makedirs(d, exist_ok=True)
+    with open(f"{d}/config.yaml", "w") as f:
+        f.write(dump(cfg))
+    with open(f"{d}/meta.json", "w") as f:
+        json.dump({"run_name": run_name, "argv": argv,
+                   "dataset": dataset_meta or {}}, f, indent=2)
+    with open(paths.REWARD_SPEC, "w") as f:
+        json.dump(verl_args.reward_spec(cfg), f, indent=2)
+    # verl loads the reward by file path, so place the module where the argv
+    # says it is. Copied rather than baked into the image so the spec and the
+    # code that reads it always ship together.
+    shutil.copy(os.path.join(os.path.dirname(__file__), "rewards.py"),
+                paths.REWARD_PY)
+
+
+def eval_data_dir(dataset_meta: dict | None) -> str | None:
+    """Container path of the converted eval set, from the launcher's metadata."""
+    entry = (dataset_meta or {}).get("eval") or {}
+    return f"{paths.DATASETS}/{entry['dir']}" if entry.get("dir") else None
+
+
+def _committer(stop: threading.Event) -> None:
+    while not stop.wait(COMMIT_EVERY_S):
+        try:
+            checkpoints.commit()
+        except Exception as e:      # never take the run down over a commit
+            log(f"[commit] failed: {e}")
+
+
+def _saved_steps(run_name: str) -> set[int]:
+    d = paths.run_dir(run_name)
+    if not os.path.isdir(d):
+        return set()
+    out = set()
+    for name in os.listdir(d):
+        if name.startswith("global_step_"):
+            try:
+                out.add(int(name.rsplit("_", 1)[1]))
+            except ValueError:
+                pass
+    return out
+
+
+def _eval_sweep(cfg: RunConfig, run_name: str, eval_dir: str | None,
+                seen: set[int]) -> None:
+    """One pass: spawn eval for every new checkpoint on the eval cadence.
+
+    Spawned, never awaited: the trainer must not block on evaluation. A failure
+    here is logged and swallowed -- losing an eval point is not worth losing a
+    training run.
+    """
+    for step in sorted(_saved_steps(run_name) - seen):
+        seen.add(step)
+        if step % cfg.eval.every_steps:
+            continue
+        try:
+            checkpoints.commit()   # eval reads the volume; make it visible
+            fn = modal.Function.from_name(APP_NAME, "eval_checkpoint")
+            call = fn.spawn(run_name=run_name, step=step,
+                            cfg_json=cfg.model_dump(by_alias=True, mode="json"),
+                            data_dir=eval_dir)
+            log(f"[eval] step {step} -> {call.object_id}")
+        except Exception as e:
+            log(f"[eval] could not launch step {step}: {e!r}")
+
+
+def _eval_watcher(cfg: RunConfig, run_name: str, eval_dir: str | None,
+                  seen: set[int], stop: threading.Event) -> None:
+    log(f"[eval] watching {paths.run_dir(run_name)}; already present: "
+        f"{sorted(seen) or 'none'}")
+    while not stop.wait(WATCH_EVERY_S):
+        _eval_sweep(cfg, run_name, eval_dir, seen)
+
+
+DIGEST_EVERY_S = 120
+# Steps pooled into each `[pooled]` line. A single dumped step is 64
+# completions but only ~4 distinct problems (16 generations each), so its
+# accuracy carries SE ~0.25 and adjacent steps routinely swing 0.39 -> 0.92.
+# Pooling 8 gets you ~32 problems and SE ~0.09, which is the coarsest thing
+# worth reading a trend off.
+POOL_STEPS = 8
+
+
+def _digest_line(rows: list[dict], step: int, cap: int) -> str:
+    """One readable line per dumped step, aggregated from the rollouts.
+
+    verl's fully-async trainer initialises `reward_extra_infos_dict` and never
+    populates it, so none of the per-term reward values reach the console --
+    they only exist per-rollout on the volume. This puts them in the log, which
+    is where you actually watch a run from.
+    """
+    n = len(rows)
+    if not n:
+        return f"[digest] step {step}: no rollouts"
+    mean = lambda k: sum(r.get(k, 0.0) for r in rows) / n
+    trunc = sum(r.get("response_tokens", 0) >= cap for r in rows) / n
+    terms = sorted(k for k in rows[0] if k.startswith("term/")
+                   and not k.endswith("/raw"))
+    parts = [f"[digest] step {step:>5d}", f"n={n}",
+             f"acc={mean('correctness'):.3f}",
+             f"len={mean('response_tokens'):.0f}",
+             f"think={mean('think_tokens'):.0f}",
+             f"ans={mean('answer_tokens'):.0f}",
+             f"trunc={trunc:.3f}",
+             f"reward={mean('score'):+.4f}"]
+    parts += [f"{k}={mean(k):+.4f}" for k in terms]
+    parts += [f"fmt={mean('format_ok'):.2f}", f"loop={mean('loop_severity'):.3f}"]
+    if mean("gt_missing"):
+        # Must stay 0: every such rollout scores wrong regardless of the answer.
+        parts.append(f"GT_MISSING={mean('gt_missing'):.3f}")
+    return "  ".join(parts)
+
+
+def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
+                  include_newest: bool = False) -> None:
+    """Digest every dumped step not yet reported.
+
+    The newest file is skipped while the run is live because it may still be
+    being written; the final sweep includes it, since by then it is complete.
+    """
+    d = paths.rollout_dir(run_name)
+    cap = cfg.rollout.max_response_length
+    try:
+        steps = sorted(int(f[:-6]) for f in os.listdir(d)
+                       if f.endswith(".jsonl") and f[:-6].isdigit())
+    except FileNotFoundError:
+        return
+    if not include_newest:
+        steps = steps[:-1]
+    pool: list[dict] = []
+    pool_steps: list[int] = []
+    for step in [s for s in steps if s not in seen]:
+        seen.add(step)
+        rows = []
+        for line in open(os.path.join(d, f"{step}.jsonl"), errors="ignore"):
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                pass
+        log(_digest_line(rows, step, cap))
+        pool += rows
+        pool_steps.append(step)
+        # Pool on absolute step boundaries so the windows of two runs line up
+        # and can be compared directly.
+        if step % POOL_STEPS == 0 and pool:
+            log(_digest_line(pool, pool_steps[0], cap)
+                .replace("[digest]", "[pooled]")
+                + f"  <-{len(pool_steps)}st")
+            pool, pool_steps = [], []
+
+
+def _digest_watcher(cfg: RunConfig, run_name: str, seen: set[int],
+                    stop: threading.Event) -> None:
+    while not stop.wait(DIGEST_EVERY_S):
+        _digest_sweep(cfg, run_name, seen)
+
+
+def _ray_bootstrap(cfg: RunConfig) -> bool:
+    """Form a Ray cluster across a Modal container cluster.
+
+    Returns True if this container should run the trainer entrypoint. Workers
+    block until the head exits. Single-container runs skip all of this and let
+    verl start Ray itself.
+
+    Uses plain `print`, not `log`: this runs before `_run` opens the log file,
+    and on a worker rank it never opens one at all. Cluster-formation output
+    lives in Modal's log stream only.
+    """
+    if cfg.resources.nodes == 1:
+        return True
+
+    from modal.experimental import get_cluster_info
+
+    info = get_cluster_info()
+    head_ip = info.container_ips[0]
+    n_gpus = cfg.resources.gpus_per_node
+    if info.rank == 0:
+        subprocess.run(["ray", "start", "--head", "--port=6379",
+                        f"--num-gpus={n_gpus}"], check=True)
+        print(f"[ray] head at {head_ip}, waiting for "
+              f"{cfg.resources.nodes - 1} workers", flush=True)
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            import ray
+            ray.init(address="auto", ignore_reinit_error=True)
+            if len(ray.nodes()) >= cfg.resources.nodes:
+                break
+            time.sleep(5)
+        return True
+
+    subprocess.run(["ray", "start", f"--address={head_ip}:6379",
+                    f"--num-gpus={n_gpus}", "--block"], check=False)
+    print(f"[ray] worker rank {info.rank} exiting", flush=True)
+    return False
+
+
+def _run(cfg: RunConfig, run_name: str, data_dir: str,
+         dataset_meta: dict | None) -> None:
+    global _LOG_FILE
+
+    argv = verl_args.build(cfg, run_name, data_dir)
+    _write_run_metadata(cfg, run_name, argv, dataset_meta)
+    _LOG_FILE = open(f"{paths.run_dir(run_name)}/train.log", "ab")
+    # The log is appended across container restarts and relaunches, so mark
+    # where each attempt begins. Without this, a stale traceback from an
+    # earlier attempt reads exactly like the current run failing.
+    log(f"\n===== RUN START {run_name} "
+        f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} "
+        f"pid={os.getpid()} =====")
+    log("[train] " + verl_args.as_command(argv))
+
+    stop = threading.Event()
+    # Owned here, not by the watcher threads, so the final sweep after the run
+    # ends knows what has already been reported.
+    digest_seen: set[int] = set()
+    eval_seen: set[int] = _saved_steps(run_name)
+    eval_dir = eval_data_dir(dataset_meta) if cfg.eval.enabled else None
+
+    threads = [threading.Thread(target=_committer, args=(stop,), daemon=True)]
+    if cfg.train.dump_rollouts:
+        threads.append(threading.Thread(
+            target=_digest_watcher, args=(cfg, run_name, digest_seen, stop),
+            daemon=True))
+    if cfg.eval.enabled and eval_dir is None:
+        log("[eval] enabled but no eval dataset was uploaded; skipping")
+    elif cfg.eval.enabled:
+        threads.append(threading.Thread(
+            target=_eval_watcher,
+            args=(cfg, run_name, eval_dir, eval_seen, stop), daemon=True))
+    for t in threads:
+        t.start()
+
+    rc = None
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        for line in proc.stdout:
+            # Same lock as the supervisor threads, so their lines interleave
+            # cleanly with verl's instead of tearing.
+            with _LOG_LOCK:
+                os.write(1, line)
+                _LOG_FILE.write(line)
+        rc = proc.wait()
+    finally:
+        # Shutdown order matters, and got this wrong once each way:
+        #
+        #  1. Stop the pollers and let them finish, so nothing writes to the
+        #     log after it closes.
+        #  2. Sweep once more. A checkpoint saved inside the last poll interval
+        #     would otherwise never be evaluated -- and on a real run that is
+        #     the FINAL checkpoint, the one you most want scored.
+        #  3. Close the log.
+        #  4. Commit LAST. A commit before the log is written persists a
+        #     truncated log: that is how the first eval-spawn lines went
+        #     missing while the eval summaries they described were on the disk.
+        stop.set()
+        for t in threads:
+            t.join(timeout=30)
+        try:
+            if cfg.train.dump_rollouts:
+                _digest_sweep(cfg, run_name, digest_seen, include_newest=True)
+            if eval_dir is not None:
+                _eval_sweep(cfg, run_name, eval_dir, eval_seen)
+        except Exception as e:
+            log(f"[shutdown] final sweep failed: {e!r}")
+        if _LOG_FILE is not None:
+            _LOG_FILE.flush()
+            _LOG_FILE.close()
+            _LOG_FILE = None
+        try:
+            checkpoints.commit()
+        except Exception as e:
+            print(f"[commit] final commit failed: {e}", flush=True)
+    if rc != 0:
+        raise RuntimeError(f"verl exited with code {rc}")
+
+
+# gpu/cpu/memory/timeout here are only defaults for the deployed definition;
+# launch.py overrides each from the config via `.with_options()`. They still
+# have to be valid at deploy time -- RDMA below is rejected without a GPU.
+@app.function(
+    image=TRAIN_IMAGE,
+    volumes=VOLUMES,
+    gpu="H200:8",
+    timeout=24 * 60 * 60,
+)
+def train(cfg_json: dict, data_dir: str, dataset_meta: dict | None = None) -> str:
+    """Single-container entrypoint. `.with_options()` sets gpu/cpu/memory from
+    the config at launch time, since a Modal decorator is static."""
+    cfg = RunConfig.model_validate(cfg_json)
+    _run(cfg, cfg.name, data_dir, dataset_meta)
+    return cfg.name
+
+
+# Cluster size must be fixed when the decorator runs -- `with_options` can set
+# gpu/cpu/memory but not cluster size -- so it is read from the environment at
+# import time and launch.py sets it from the config before importing this
+# module. Every launch redeploys, so the deployed size always matches.
+CLUSTER_SIZE_ENV = "ILLEGIBILITY_CLUSTER_SIZE"
+CLUSTER_SIZE = int(os.environ.get(CLUSTER_SIZE_ENV, "1"))
+# RDMA needs to be enabled per workspace; this one does not have it, and
+# deploying a clustered function without it is rejected outright. Without RDMA
+# the ~3.4GB weight broadcast every `trigger_parameter_sync_step` updates goes
+# over ordinary networking, so ask Modal to enable RDMA before using this.
+CLUSTER_RDMA = os.environ.get("ILLEGIBILITY_CLUSTER_RDMA", "1") == "1"
+
+# Only registered for multi-container launches: a clustered function is
+# unusable (and, with rdma, undeployable) on a workspace without the feature,
+# and there is no reason to carry it on the single-container path.
+if CLUSTER_SIZE > 1:
+
+    @app.function(
+        image=TRAIN_IMAGE,
+        volumes=VOLUMES,
+        gpu="H200:8",
+        timeout=24 * 60 * 60,
+    )
+    @modal.experimental.clustered(size=CLUSTER_SIZE, rdma=CLUSTER_RDMA)
+    def train_clustered(cfg_json: dict, data_dir: str,
+                        dataset_meta: dict | None = None) -> str:
+        """Multi-container entrypoint. UNTESTED -- see ResourcesConfig.
+
+        Rank 0 forms the Ray head and runs verl; other ranks join and block.
+        """
+        cfg = RunConfig.model_validate(cfg_json)
+        if _ray_bootstrap(cfg):
+            _run(cfg, cfg.name, data_dir, dataset_meta)
+        return cfg.name

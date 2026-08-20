@@ -1,0 +1,104 @@
+# The recipe, as measured over sweeps 1-26. See RUNBOOK.md.
+# Other configs `extends: base.yaml` and override only what they change.
+#
+# Headline with these settings: 37% shorter CoT at zero accuracy cost
+# (held out, n=2000: 0.724 vs lambda=0's 0.720; 2,886 vs 4,553 tokens).
+
+model:
+  path: Qwen/Qwen3-1.7B
+  enable_thinking: true
+  gradient_checkpointing: true
+  activation_offload: false
+  fsdp_offload_policy: false
+
+data:
+  train_file: datasets/olympiads_int_v2/train.jsonl
+  max_prompt_tokens: 1024
+  system_prompt: null
+  system_prompt_file: null
+
+rollout:
+  n_generations: 16
+  prompts_per_update: 16
+  temperature: 1.0
+  top_p: 1.0
+  max_response_length: 8192
+  gpu_memory_utilization: 0.8
+  tensor_parallel_size: 1
+
+actor:
+  lr: 1.0e-6
+  ppo_mini_batch_size: 4
+  clip_ratio_low: 0.2
+  clip_ratio_high: 0.28
+  loss_mode: cispo
+  norm_adv_by_std_in_grpo: false
+  entropy_coeff: 0.0
+  calculate_entropy: true
+  use_kl_loss: false
+  ppo_max_token_len_per_gpu: 32768
+  use_dynamic_bsz: true
+  # verl's default, stated explicitly. Every measured result used this.
+  # seq-mean-token-mean is the prompt-level alternative; see config.py.
+  loss_agg_mode: token-mean
+
+reward:
+  scorer: boxed_int
+  terms:
+    # lambda: the compression lever. Flat accuracy from 0 to 1e-4, cliff at 1.5e-4.
+    # Sweep it as `--grid reward.terms.length.coeff=0,1e-4,1.5e-4`.
+    - name: length
+      type: token_length
+      field: response
+      coeff: 1.0e-4
+    # Closes the structural escape hatch from a per-token CoT penalty: without
+    # it the model empties <think> and moves the exposition into the reply
+    # (measured: empty think in 256/256 rollouts by step 295).
+    - name: answer_length
+      type: token_length
+      field: answer
+      coeff: 2.0e-3
+  num_workers: 8
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 1
+  partial_rollout: true
+  require_batches: 1
+
+resources:
+  gpu: H200
+  # GPUs per Modal container (hard cap 8). The number of containers is derived
+  # as total GPUs / gpus_per_node; with the values below that is 1.
+  gpus_per_node: 8
+  rollout_nodes: 1
+  rollout_gpus: 6
+  train_nodes: 1
+  train_gpus: 2
+  cpu: 48
+  memory_mb: 262144
+  timeout_hours: 24
+
+train:
+  # Optimizer updates (what verl prints as `step:` and what the RUNBOOK quotes).
+  updates: 1600
+  save_freq: 200
+  save_contents:
+    - model
+    - extra
+  dump_rollouts: true
+  resume: auto
+  # Retries of the whole function; resume=auto means a retry costs at most
+  # save_freq steps. Covers the vLLM startup port race and preemption.
+  max_retries: 3
+
+eval:
+  enabled: true
+  eval_file: datasets/olympiads_int_v2/val.jsonl
+  every_steps: 200
+  n_samples: 4
+  temperature: 1.0
+  max_tokens: 8192
+  gpu: H200:1
+
+verl_overrides: []
