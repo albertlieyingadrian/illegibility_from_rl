@@ -1,7 +1,7 @@
 # What we know: length-penalised RL on Qwen3-1.7B
 
 Consolidated from sweeps 1-26. Supersedes the sweep-22-era runbook
-(kept as RUNBOOK_old_sweep22.md; several of its conclusions are now known wrong).
+(kept as old/RUNBOOK_old_sweep22.md; several of its conclusions are now known wrong).
 
 Confidence is marked per item. Read section 3 before trusting any number,
 including the ones in here.
