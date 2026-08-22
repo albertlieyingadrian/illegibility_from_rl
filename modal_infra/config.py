@@ -366,6 +366,37 @@ class RunConfig(_Base):
     # startup.
     verl_overrides: list[str] = Field(default_factory=list)
 
+    @property
+    def updates_per_collection(self) -> int:
+        """Optimizer updates per verl `_fit_step` (and per rollout dump)."""
+        return self.async_.require_batches
+
+    @property
+    def updates_per_version(self) -> int:
+        """Optimizer updates per weight sync (and per saved checkpoint).
+
+        verl's fully-async trainer keeps two counters and NEITHER is the
+        optimizer update, which is the unit everything user-facing here is in:
+
+          * `global_steps` ticks once per `_fit_step`. One _fit_step collects
+            ppo_mini_batch_size * require_batches prompts and runs
+            `require_batches` optimizer updates inside _fit_update_actor. It
+            names the rollout dumps `<N>.jsonl`.
+          * `current_param_version` ticks once per weight sync, i.e. every
+            `trigger_parameter_sync_step` _fit_steps. `save_freq` is compared
+            against THIS (fully_async_trainer.py:616), and it is what names
+            `global_step_<N>` checkpoint directories -- despite that name.
+
+        So  updates = collections * require_batches
+                    = version * require_batches * trigger_parameter_sync_step
+
+        At the historical rb=1 / trigger=1 all three coincide, which is why
+        this never mattered before. It matters the moment either is raised:
+        two arms with different rb would otherwise be evaluated at different
+        numbers of optimizer updates while both logs said "step 100".
+        """
+        return self.async_.require_batches * self.async_.trigger_parameter_sync_step
+
     @model_validator(mode="after")
     def _check(self) -> RunConfig:
         # The real batch: verl collects ppo_mini_batch_size * require_batches
@@ -380,6 +411,20 @@ class RunConfig(_Base):
                 f"{self.async_.require_batches} x n_generations "
                 f"{self.rollout.n_generations}) must divide evenly across "
                 f"{n_train} trainer GPUs")
+        # Keep the user-facing units honest: `updates` and `save_freq` are
+        # optimizer updates, and verl can only act on whole collections and
+        # whole param versions.
+        per_version = self.updates_per_version
+        if per_version > 1:
+            for field, value in (("train.updates", self.train.updates),
+                                 ("train.save_freq", self.train.save_freq)):
+                if value > 0 and value % per_version:
+                    raise ValueError(
+                        f"{field} ({value}) must be a multiple of "
+                        f"require_batches x trigger_parameter_sync_step "
+                        f"({self.async_.require_batches} x "
+                        f"{self.async_.trigger_parameter_sync_step} = "
+                        f"{per_version}); verl only counts whole weight syncs")
         if self.eval.enabled:
             if not self.eval.eval_file:
                 raise ValueError("eval.enabled requires eval.eval_file")

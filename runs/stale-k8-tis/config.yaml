@@ -1,0 +1,42 @@
+# ASYNC SWEEP arm: staleness 3.5 x sync-every-2 + truncated importance sampling
+#
+# Ranking the async/staleness knobs on two axes: optimizer updates per hour,
+# and degradation at matched updates. Every arm is 240 updates of the base
+# recipe (lambda=1e-4, ppo_mini_batch_size 4) and differs ONLY in the async
+# block, so the x-axis and the batch are identical across the sweep.
+#
+# The dial being swept is rollout concurrency, which verl derives as
+#   C = ppo_mini_batch_size * require_batches * (staleness+1) * trigger_sync
+#   capped at n_replicas * 16 = 96          (fully_async_rollouter.py:531-542)
+# and which is the same dial as off-policyness, since the trainer consumes
+# ppo_mini_batch_size prompts per update:
+#   k = C / ppo_mini_batch_size - 1         (max sample age, in updates)
+#
+# THIS ARM:  C = 36   k = 8
+# stale-k8-sync2 plus verl's mitigation for exactly this problem:
+# algorithm.rollout_correction, token-level IS weights truncated at
+# 2.0, documented as addressing 'model update staleness: rollout data
+# collected from older policy checkpoints'. ScaleRL's own fix for the
+# generator/trainer probability gap is FP32 logits at the head
+# (asymptote 0.52 -> 0.61); verl does not expose that, and this is the
+# nearest available substitute. EXPLORATORY: interaction with
+# loss_mode=cispo is unverified, so read this arm last.
+#
+# Eval lands at updates 120 and 240 in every arm (500 held-out problems x 4
+# samples, SE ~0.02). CONTROL: stale-k05, which is the current base recipe.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 3.5
+  trigger_parameter_sync_step: 2
+
+verl_overrides:
+  - algorithm.rollout_correction.rollout_is=token
+  - algorithm.rollout_correction.rollout_is_threshold=2.0
+
+train:
+  updates: 240
+  save_freq: 120
+
+eval:
+  every_steps: 120

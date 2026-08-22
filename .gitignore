@@ -215,7 +215,14 @@ __marimo__/
 
 # generation caches / run outputs
 .generation_cache/
-runs/
+# Run OUTPUTS are ignored, but the configs are the experimental record: an arm
+# whose settings are not in git is an arm whose result cannot be reproduced.
+runs/**
+!runs/
+!runs/*/
+!runs/README.md
+!runs/*/config.yaml
+!runs/*/*.md
 
 # built prompt datasets (regenerate with modal_infra/scripts/)
 datasets/

@@ -179,7 +179,7 @@ def test_a_spawn_failure_does_not_stop_later_checkpoints(tmp_path, monkeypatch):
         _mk_ckpt(tmp_path, "r", s)
     train._eval_sweep(cfg, "r", "/data", set())
     assert spawned == [400]
-    assert any("could not launch step 200" in m for m in logged)
+    assert any("could not launch global_step_200" in m for m in logged)
 
 
 def test_digest_sweep_skips_the_newest_file_until_shutdown(tmp_path, monkeypatch):
@@ -228,7 +228,7 @@ def test_digest_sweep_emits_pooled_lines_on_step_boundaries(tmp_path, monkeypatc
 
     pooled = [l for l in lines if l.startswith("[pooled]")]
     assert [int(l.split()[2]) for l in pooled] == [1, 9]   # boundaries 8 and 16
-    assert all("<-8st" in l for l in pooled)
+    assert all("<-8dumps/8upd" in l for l in pooled)
     # every step still gets its own line
     assert len([l for l in lines if l.startswith("[digest]")]) == 17
 
@@ -258,7 +258,7 @@ def test_pool_survives_across_sweeps(tmp_path, monkeypatch):
 
     pooled = [l for l in lines if l.startswith("[pooled]")]
     assert len(pooled) == 1, "expected one flush at step 8"
-    assert "<-8st" in pooled[0], f"pooled only part of the window: {pooled[0]}"
+    assert "<-8dumps/8upd" in pooled[0], f"pooled only part of the window: {pooled[0]}"
     assert pooled[0].split()[2] == "1"          # window starts at step 1
 
 
@@ -279,4 +279,83 @@ def test_pool_flush_reports_a_short_window_honestly(tmp_path, monkeypatch):
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
     train._digest_sweep(cfg, "r", set(), [], include_newest=True)
     pooled = [l for l in lines if l.startswith("[pooled]")]
-    assert len(pooled) == 1 and "<-4st" in pooled[0]
+    assert len(pooled) == 1 and "<-4dumps/4upd" in pooled[0]
+
+
+# --- verl's counters are not optimizer updates -------------------------------
+#
+# `save_freq` is compared against `current_param_version` and rollout dumps are
+# named by the collection counter, so at require_batches or
+# trigger_parameter_sync_step > 1 both drift away from the unit every config
+# field and every past result is quoted in. These pin the conversion.
+
+def test_save_freq_is_converted_to_param_versions():
+    from modal_infra import verl_args
+
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"async.require_batches": "4",
+                       "async.trigger_parameter_sync_step": "2",
+                       "train.updates": "800", "train.save_freq": "200",
+                       "eval.every_steps": "200"})
+    assert cfg.updates_per_collection == 4
+    assert cfg.updates_per_version == 8
+    argv = verl_args.build(cfg, "r", "/data")
+    # 200 updates / 8 updates-per-sync = every 25th param version.
+    assert "trainer.save_freq=25" in argv
+    # The terminator is in prompts and is unaffected by either knob.
+    assert f"rollout.total_rollout_steps={800 * cfg.actor.ppo_mini_batch_size}" in argv
+
+
+def test_updates_must_divide_into_whole_weight_syncs():
+    import pytest
+
+    with pytest.raises(ValueError, match="whole weight syncs"):
+        config.load(ROOT / "modal_infra/configs/base.yaml",
+                    {"async.require_batches": "12", "train.updates": "250",
+                     "train.save_freq": "120", "eval.every_steps": "120"})
+
+
+def test_eval_cadence_counts_updates_not_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train.checkpoints, "commit", lambda: None)
+    logged, spawned = [], []
+
+    class FakeFn:
+        def spawn(self, **kw):
+            spawned.append(kw["step"])
+            return type("C", (), {"object_id": "fc"})()
+
+    monkeypatch.setattr(train.modal.Function, "from_name",
+                        staticmethod(lambda *a, **k: FakeFn()))
+    monkeypatch.setattr(train, "log", logged.append)
+
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"async.require_batches": "4", "train.updates": "800",
+                       "train.save_freq": "100", "eval.every_steps": "200"})
+    # Versions 25 and 50 are updates 100 and 200; only the latter is on cadence.
+    for v in (25, 50):
+        _mk_ckpt(tmp_path, "r", v)
+    train._eval_sweep(cfg, "r", "/data", set())
+    assert spawned == [50], "gated on the checkpoint number instead of updates"
+    assert any("update 200 (global_step_50)" in m for m in logged)
+
+
+def test_digest_reports_updates_not_collections(tmp_path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r" / "rollouts"
+    d.mkdir(parents=True)
+    for step in (1, 2, 3):
+        (d / f"{step}.jsonl").write_text(_json.dumps(_row()) + "\n")
+    lines = []
+    monkeypatch.setattr(train, "log", lines.append)
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"async.require_batches": "12", "train.updates": "240",
+                       "train.save_freq": "120", "eval.every_steps": "120"})
+    train._digest_sweep(cfg, "r", set(), [], include_newest=True)
+    digests = [l for l in lines if l.startswith("[digest]")]
+    assert [l.split()[2] for l in digests] == ["12", "24", "36"]
+    # A single rb=12 collection already spans more than POOL_STEPS updates, so
+    # it must flush on its own rather than sitting in the pool forever.
+    assert len([l for l in lines if l.startswith("[pooled]")]) == 3

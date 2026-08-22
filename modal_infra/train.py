@@ -106,19 +106,25 @@ def _eval_sweep(cfg: RunConfig, run_name: str, eval_dir: str | None,
     here is logged and swallowed -- losing an eval point is not worth losing a
     training run.
     """
-    for step in sorted(_saved_steps(run_name) - seen):
-        seen.add(step)
-        if step % cfg.eval.every_steps:
+    # `global_step_<N>` is verl's PARAM VERSION, not the optimizer update --
+    # see RunConfig.updates_per_version. Gate and label in updates so two arms
+    # with different require_batches are evaluated at comparable points; spawn
+    # with the version, which is what names the directory on the volume.
+    for version in sorted(_saved_steps(run_name) - seen):
+        seen.add(version)
+        updates = version * cfg.updates_per_version
+        if updates % cfg.eval.every_steps:
             continue
         try:
             checkpoints.commit()   # eval reads the volume; make it visible
             fn = modal.Function.from_name(APP_NAME, "eval_checkpoint")
-            call = fn.spawn(run_name=run_name, step=step,
+            call = fn.spawn(run_name=run_name, step=version,
                             cfg_json=cfg.model_dump(by_alias=True, mode="json"),
                             data_dir=eval_dir)
-            log(f"[eval] step {step} -> {call.object_id}")
+            log(f"[eval] update {updates} (global_step_{version}) "
+                f"-> {call.object_id}")
         except Exception as e:
-            log(f"[eval] could not launch step {step}: {e!r}")
+            log(f"[eval] could not launch global_step_{version}: {e!r}")
 
 
 def _eval_watcher(cfg: RunConfig, run_name: str, eval_dir: str | None,
@@ -190,6 +196,10 @@ def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
     # step whenever that step happened to land on the boundary.
     if pool is None:
         pool = []
+    # A dump is named by verl's collection counter; one collection is
+    # `require_batches` optimizer updates. Report updates, so the x-axis means
+    # the same thing across arms.
+    per_dump = cfg.updates_per_collection
     for step in [s for s in steps if s not in seen]:
         seen.add(step)
         rows = []
@@ -198,15 +208,18 @@ def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
                 rows.append(json.loads(line))
             except Exception:
                 pass
-        log(_digest_line(rows, step, cap))
-        pool.append((step, rows))
-        # Pool on absolute step boundaries so the windows of two runs line up
-        # and can be compared directly.
-        if step % POOL_STEPS == 0 and pool:
+        updates = step * per_dump
+        log(_digest_line(rows, updates, cap))
+        pool.append((updates, rows))
+        # Pool on absolute update boundaries so the windows of two runs line up
+        # and can be compared directly. A single collection that already spans
+        # POOL_STEPS updates flushes on its own rather than waiting.
+        span = updates - pool[0][0] + per_dump
+        if updates % POOL_STEPS == 0 or span >= POOL_STEPS:
             flat = [r for _, rs in pool for r in rs]
             log(_digest_line(flat, pool[0][0], cap)
                 .replace("[digest]", "[pooled]")
-                + f"  <-{len(pool)}st")
+                + f"  <-{len(pool)}dumps/{span}upd")
             pool.clear()
 
 
@@ -269,6 +282,9 @@ def _run(cfg: RunConfig, run_name: str, data_dir: str,
         f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} "
         f"pid={os.getpid()} =====")
     log("[train] " + verl_args.as_command(argv))
+    log(f"[units] 1 rollout dump = {cfg.updates_per_collection} updates; "
+        f"1 checkpoint (global_step_N) = {cfg.updates_per_version} updates; "
+        f"target {cfg.train.updates} updates")
 
     stop = threading.Event()
     # Owned here, not by the watcher threads, so the final sweep after the run

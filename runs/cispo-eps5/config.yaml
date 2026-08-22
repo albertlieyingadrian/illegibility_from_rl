@@ -1,0 +1,39 @@
+# CISPO at the reference truncation instead of verl's PPO-style default.
+#
+# WHAT THIS TESTS
+# verl parameterises CISPO's clip as clamp(ratio, 1 - clip_ratio_low,
+# 1 + clip_ratio_high), reusing the PPO knobs. At our defaults that is
+# [0.80, 1.28]. Reference CISPO (arXiv 2506.13585; ScaleRL arXiv 2510.13786
+# Eq. 4) is sg(min(rho, eps_max)) -- NO lower bound at all -- with eps_max
+# ablated over {4, 5, 8} and found insensitive across that range.
+#
+# So we have been truncating the importance weight 3-6x tighter than the
+# method intends, plus imposing a floor it does not have. And 0.28 was tuned
+# under the VANILLA loss (sweep22), where the same number means something else
+# entirely.
+#
+# clip_ratio_low 1.0  -> floor at 1 - 1.0 = 0, i.e. no lower bound
+# clip_ratio_high 4.0 -> cap at 1 + 4.0 = 5, the middle of the ablated range
+#
+# WHY IT MATTERS BEYOND TUNING
+# A tight ceiling caps the weight on exactly the tokens whose probability rose
+# most since generation -- the ones being reinforced hardest, which is what
+# drift is made of. CISPO was observed to SUPPRESS the telegraphic register
+# shift (article-drop 0.045 vs its control's 0.229), and that shift is the
+# phenomenon this project is trying to produce. If the suppression is an
+# artefact of over-truncation rather than of CISPO itself, this arm should
+# bring the drift back.
+#
+# Caveat: near-on-policy (ppo_kl ~ 0.0008), measured CISPO clipfrac is only
+# 0.5-1.1%, so this changes ~1% of tokens. That is not obviously negligible --
+# sweep22 found entropy spanning 2.7x while clipfrac stayed under 1%.
+#
+# CONTROL: validate-lam1e4 (same recipe, same dataset, 800 updates).
+extends: ../../modal_infra/configs/base.yaml
+
+actor:
+  clip_ratio_low: 1.0
+  clip_ratio_high: 4.0
+
+train:
+  updates: 800

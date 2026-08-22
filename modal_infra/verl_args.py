@@ -130,7 +130,10 @@ def build(cfg: RunConfig, run_name: str, data_dir: str) -> list[str]:
         "trainer.project_name=illegibility",
         f"trainer.experiment_name={run_name}",
         f"trainer.default_local_dir={paths.run_dir(run_name)}",
-        f"trainer.save_freq={t.save_freq}",
+        # save_freq is compared against `current_param_version`, not against
+        # optimizer updates -- see RunConfig.updates_per_version.
+        f"trainer.save_freq="
+        f"{t.save_freq // cfg.updates_per_version if t.save_freq > 0 else t.save_freq}",
         # load_contents must match save_contents or an auto-resume looks for
         # optimizer shards that were never written.
         f"actor_rollout_ref.actor.checkpoint.save_contents={save_contents}",

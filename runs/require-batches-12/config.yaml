@@ -1,0 +1,47 @@
+# Feed the generators without touching the batch size or the clip regime.
+#
+# WHAT THIS TESTS
+# Rollout concurrency is capped at (RUNBOOK 4.9):
+#   min(n_replicas * 16,
+#       ppo_mini_batch_size * require_batches * (staleness+1) * trigger_sync)
+# At base that is 4 * 1 * 1.5 * 1 = 6 against the 96 the six replicas can take,
+# and the trainer sits idle 68.7% of every step waiting for samples.
+#
+# require_batches 12 raises required_samples to 48, so concurrency becomes
+# 4 * 12 * 1.5 = 72 -- the same as the mb=48 arm -- while ppo_mini_batch_size
+# STAYS 4. verl splits the collected batch into ppo_mini_batch_size chunks with
+# one optimizer step each (engine_workers.py:280), so this collects 48 prompts
+# and then takes 12 updates of 4. Updates per prompt are unchanged; clip-higher,
+# which is tuned to mb=4, is untouched.
+#
+# WHY IT IS THE RIGHT KNOB FOR THIS PROJECT
+# Raising ppo_mini_batch_size to 48 buys 1.8x the prompts/hour but 7x FEWER
+# optimizer updates per hour (16/h vs 112/h). The goal here is a long horizon
+# of updates, so updates/hour is the quantity that matters. Removing the
+# starvation should make the trainer the bottleneck instead of generation:
+# the update itself is 9.7s of the current 34.6s step, so the ceiling is
+# roughly 370 updates/hour against today's 112.
+#
+# WHAT TO WATCH
+#   perf/time_per_step, fully_async/trainer/idle_ratio (0.687 today),
+#   fully_async/static/max_concurrent_samples (expect 72, currently 6)
+# and, because the 12 updates in a collection are progressively off-policy
+# against their own data, actor/pg_clipfrac and actor/ppo_kl -- this is the
+# regime clip-higher was tuned for, but it is a real change.
+#
+# NB verl's printed `step:` counts COLLECTIONS here, not updates, so it will
+# advance 12x more slowly. train.updates is still optimizer updates:
+# total_rollout_steps = updates * ppo_mini_batch_size is unchanged.
+#
+# CONTROL: validate-lam1e4 (identical except require_batches).
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  require_batches: 12
+
+train:
+  updates: 240
+  save_freq: 120
+
+eval:
+  every_steps: 240
