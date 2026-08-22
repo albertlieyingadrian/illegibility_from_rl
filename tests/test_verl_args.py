@@ -123,6 +123,3 @@ def test_updates_are_expressed_in_verls_prompt_unit():
     c2 = config.load(ROOT / "modal_infra/configs/base.yaml",
                      {"train.updates": "100", "actor.ppo_mini_batch_size": "8"})
     assert _keyed(verl_args.build(c2, "R", "/D"))["rollout.total_rollout_steps"] == "800"
-    c3 = config.load(ROOT / "modal_infra/configs/base.yaml",
-                     {"train.updates": "100", "rollout.prompts_per_update": "8"})
-    assert _keyed(verl_args.build(c3, "R", "/D"))["rollout.total_rollout_steps"] == "400"

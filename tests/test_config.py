@@ -65,10 +65,6 @@ def test_unknown_key_is_an_error():
         config.load(BASE, {"actor.lr_typo": "1e-6"})
 
 
-def test_trajectories_must_divide_across_train_gpus():
-    # 16 x 16 = 256 trajectories do not split evenly over 3 trainer GPUs.
-    with pytest.raises(ValidationError, match="divide evenly"):
-        config.load(BASE, {"resources.train_gpus": "3", "resources.rollout_gpus": "5"})
 
 
 def test_layout_must_tile_into_whole_containers():
@@ -117,9 +113,22 @@ def test_eval_requires_an_eval_file():
         config.load(BASE, {"eval.eval_file": "null"})
 
 
-def test_mini_batch_cannot_exceed_prompts_per_update():
-    with pytest.raises(ValidationError, match="cannot exceed"):
-        config.load(BASE, {"actor.ppo_mini_batch_size": "32"})
+def test_batch_is_mini_batch_times_require_batches():
+    """verl collects ppo_mini_batch_size * require_batches PROMPTS per update
+    (fully_async_trainer.py:151), each with n_generations completions. There is
+    no separate prompts-per-update knob -- a field named that used to exist and
+    reached verl in no way at all."""
+    c = config.load(BASE)
+    assert c.actor.ppo_mini_batch_size * c.async_.require_batches == 4
+    with pytest.raises(ValidationError, match="Extra inputs|prompts_per_update"):
+        config.load(BASE, {"rollout.prompts_per_update": "16"})
+
+
+def test_trajectory_divisibility_uses_the_real_batch():
+    # 4 x 1 x 16 = 64 trajectories, which does not divide across 3 trainer GPUs
+    with pytest.raises(ValidationError, match="divide evenly"):
+        config.load(BASE, {"resources.train_gpus": "3", "resources.rollout_gpus": "5",
+                           "resources.gpus_per_node": "8"})
 
 
 def test_system_prompt_sources_are_exclusive():

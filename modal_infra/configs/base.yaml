@@ -19,7 +19,6 @@ data:
 
 rollout:
   n_generations: 16
-  prompts_per_update: 16
   temperature: 1.0
   top_p: 1.0
   max_response_length: 8192
@@ -28,6 +27,9 @@ rollout:
 
 actor:
   lr: 1.0e-6
+  # THE batch size: verl collects ppo_mini_batch_size * async.require_batches
+  # prompts per optimizer update (4 prompts = 64 completions here). Entangled
+  # with clip_ratio_high -- see config.py.
   ppo_mini_batch_size: 4
   clip_ratio_low: 0.2
   clip_ratio_high: 0.28

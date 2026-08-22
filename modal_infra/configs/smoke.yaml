@@ -4,7 +4,6 @@
 extends: base.yaml
 
 rollout:
-  prompts_per_update: 4
   n_generations: 8
   max_response_length: 1024
 

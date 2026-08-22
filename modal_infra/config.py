@@ -66,7 +66,6 @@ class DataConfig(_Base):
 
 class RolloutConfig(_Base):
     n_generations: int = 16          # group size for GRPO
-    prompts_per_update: int = 16
     # verl tempers the trainer-side logits identically, so hot sampling trains
     # the tempered policy rather than exploring off-policy. Measured: no
     # consistent effect on length or accuracy at matched steps.
@@ -83,11 +82,20 @@ class ActorConfig(_Base):
     # separated and 5e-6 was dead. That ladder predates CISPO and used a biased
     # accuracy metric, so 2e-6 is worth re-testing (RUNBOOK 6.1).
     lr: float = 1.0e-6
-    # NOT optional, and inseparable from clip_ratio_high. With mini_batch ==
-    # prompts_per_update the sampling policy IS the policy being updated, the
-    # PPO ratio is ~1 by construction, and any clip change is inert. Shrinking
-    # it is what makes the clip bound bind at all. mb=4 with a SYMMETRIC clip
-    # scored 0.000 (99% looping) -- never ship one of these without the other.
+    # THE BATCH SIZE, and inseparable from clip_ratio_high.
+    #
+    # verl's fully-async trainer collects
+    #   required_samples = ppo_mini_batch_size * async.require_batches
+    # PROMPTS per optimizer update (fully_async_trainer.py:151), each with
+    # n_generations completions. At the defaults that is 4 prompts = 64
+    # trajectories per update -- small: ScaleRL uses 48 prompts / 768
+    # completions and finds larger batches raise the asymptote.
+    #
+    # Raising it is NOT a one-variable change. mb=4 exists to make the PPO
+    # ratio depart from 1 so the clip bound binds at all; sweep22 measured
+    # clip-higher at mb=4 = 0.804 against an mb=16 baseline of 0.029, and mb=4
+    # with a SYMMETRIC clip = 0.000 (99% looping). Changing it moves batch size
+    # and on-policyness together.
     ppo_mini_batch_size: int = 4
     # WARNING: these mean different things under different loss_modes, and 0.28
     # was tuned under `vanilla`, not under cispo.
@@ -337,18 +345,18 @@ class RunConfig(_Base):
 
     @model_validator(mode="after")
     def _check(self) -> RunConfig:
-        total = self.rollout.prompts_per_update * self.rollout.n_generations
+        # The real batch: verl collects ppo_mini_batch_size * require_batches
+        # prompts per update, each with n_generations completions.
+        prompts = self.actor.ppo_mini_batch_size * self.async_.require_batches
+        total = prompts * self.rollout.n_generations
         n_train = self.resources.total_train_gpus
         if total % n_train:
             raise ValueError(
-                f"trajectories per update ({total} = prompts_per_update "
-                f"{self.rollout.prompts_per_update} x n_generations "
+                f"trajectories per update ({total} = ppo_mini_batch_size "
+                f"{self.actor.ppo_mini_batch_size} x require_batches "
+                f"{self.async_.require_batches} x n_generations "
                 f"{self.rollout.n_generations}) must divide evenly across "
                 f"{n_train} trainer GPUs")
-        if self.actor.ppo_mini_batch_size > self.rollout.prompts_per_update:
-            raise ValueError(
-                f"ppo_mini_batch_size ({self.actor.ppo_mini_batch_size}) cannot "
-                f"exceed prompts_per_update ({self.rollout.prompts_per_update})")
         if self.eval.enabled:
             if not self.eval.eval_file:
                 raise ValueError("eval.enabled requires eval.eval_file")
@@ -450,7 +458,10 @@ def load(path: str | Path, overrides: dict[str, str] | None = None) -> RunConfig
     raw = _load_raw(path)
     for dotted, value in (overrides or {}).items():
         _set_dotted(raw, dotted, _coerce(value))
-    raw.setdefault("name", path.stem)
+    # A run directory is `runs/<name>/config.yaml`, so the stem would be
+    # "config" for every one of them. Use the directory name instead.
+    default_name = path.parent.name if path.stem == "config" else path.stem
+    raw.setdefault("name", default_name)
     return RunConfig.model_validate(raw)
 
 

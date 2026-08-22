@@ -27,14 +27,25 @@ CONFIGS = ROOT / "modal_infra" / "configs"
 
 
 def _resolve_config_path(arg: str) -> Path:
-    """Accept a path, or a bare name relative to modal_infra/configs/."""
+    """A file, a run directory holding config.yaml, or a bare name under
+    modal_infra/configs/.
+
+        run.py train runs/cispo-eps5           -> runs/cispo-eps5/config.yaml
+        run.py train runs/cispo-eps5/config.yaml
+        run.py train base                      -> modal_infra/configs/base.yaml
+    """
     p = Path(arg)
-    if p.exists():
-        return p
-    for cand in (CONFIGS / arg, CONFIGS / f"{arg}.yaml"):
+    if p.is_dir():
+        cand = p / "config.yaml"
         if cand.exists():
             return cand
-    raise SystemExit(f"no such config: {arg} (looked in {CONFIGS})")
+        raise SystemExit(f"{p} has no config.yaml")
+    if p.exists():
+        return p
+    for cand in (CONFIGS / arg, CONFIGS / f"{arg}.yaml", ROOT / "runs" / arg / "config.yaml"):
+        if cand.exists():
+            return cand
+    raise SystemExit(f"no such config: {arg} (looked in {CONFIGS} and runs/)")
 
 
 # Leaf names that say nothing about which axis is being swept, so the run name
