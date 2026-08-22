@@ -174,6 +174,29 @@ class RewardConfig(_Base):
 
 
 class AsyncConfig(_Base):
+    """Generator/trainer pipelining.
+
+    THESE SET ROLLOUT CONCURRENCY, and the default starves the generators.
+    verl (fully_async_rollouter.py:531-542):
+
+        required_samples       = ppo_mini_batch_size * require_batches
+        max_required_samples   = required_samples * (staleness_threshold + 1)
+                                                  * trigger_parameter_sync_step
+        max_concurrent_samples = min(n_vllm_replicas * 16, max_required_samples)
+
+    At base that is 4 * 1.5 * 1 = 6 concurrent prompts, against the 6 * 16 = 96
+    verl considers the servers capable of -- one sixteenth. Measured
+    consequence: trainer idle_ratio 0.687, i.e. it spends 69% of every step
+    waiting on samples, with the message queue at zero depth throughout.
+
+    Raising ppo_mini_batch_size 4 -> 48 lifted concurrency to 72 and nearly
+    doubled throughput (1300 -> 2533 tok/s; generation 5.95 -> 2.13 s/prompt).
+    Weight sync is NOT the bottleneck -- it costs 0.9s either way, 2.5% of a
+    step. Any of the four knobs above lifts the cap; they differ only in what
+    else they change (batch size and clip regime, updates per collection, or
+    off-policyness).
+    """
+
     staleness_threshold: float = 0.5
     trigger_parameter_sync_step: int = 1
     # On a weight-sync abort the rollouter resumes interrupted generations.

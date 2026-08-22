@@ -258,6 +258,47 @@ an 8k cap.
 
 ---
 
+## 4.9 The generators have been starved this whole time — HIGH confidence
+
+verl derives rollout concurrency from the batch and staleness settings
+(`fully_async_rollouter.py:531-542`):
+
+```
+required_samples       = ppo_mini_batch_size * require_batches
+max_required_samples   = required_samples * (staleness_threshold + 1)
+                                          * trigger_parameter_sync_step
+max_concurrent_samples = min(n_vllm_replicas * 16, max_required_samples)
+```
+
+At the recipe's settings that is `4 * 1.5 * 1 = 6` concurrent prompts, against
+the `6 * 16 = 96` verl considers the six vLLM replicas capable of. Every run in
+this project has generated at one sixteenth of the configured capacity.
+
+Measured on validate-lam1e4: **trainer idle_ratio 0.687** -- 69% of every step
+spent waiting for samples -- with the message queue at zero depth throughout,
+so the trainer is never the constraint.
+
+Raising `ppo_mini_batch_size` 4 -> 48 lifts concurrency to 72:
+
+| | mb=4 | mb=48 |
+|---|---|---|
+| tok/s | 1300 | **2533** |
+| prompts/hour | 407 | **733** |
+| generation per prompt | 5.95 s | **2.13 s** |
+| update per prompt | 2.43 s | 2.76 s |
+| param_sync | 0.9 s (2.5% of step) | 0.9 s (0.4%) |
+| trainer idle_ratio | 0.687 | 0.434 |
+
+**Weight sync is not the bottleneck** -- 0.9s either way. The gain is GPU
+utilisation: 64 sequences over 6 H200s is ~11 per server; 768 is ~128.
+
+Four knobs multiply into the cap and differ only in their side effects:
+`ppo_mini_batch_size` (also moves the clip regime -- see 2.3),
+`require_batches` (N sequential updates per collection),
+`staleness_threshold` and `trigger_parameter_sync_step` (both increase
+off-policyness). `require_batches: 12` at mb=4 reaches the same concurrency
+without touching clip-higher and is the untested arm worth running.
+
 ## 5. Tried and rejected
 
 | thing | result |
