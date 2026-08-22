@@ -200,10 +200,10 @@ def test_digest_sweep_skips_the_newest_file_until_shutdown(tmp_path, monkeypatch
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
 
     seen: set = set()
-    train._digest_sweep(cfg, "r", seen)
+    train._digest_sweep(cfg, "r", seen, [])
     assert [l.split()[2] for l in lines] == ["1", "2"]      # 3 withheld
 
-    train._digest_sweep(cfg, "r", seen, include_newest=True)
+    train._digest_sweep(cfg, "r", seen, [], include_newest=True)
     assert [l.split()[2] for l in lines] == ["1", "2", "3"]
 
 
@@ -224,10 +224,59 @@ def test_digest_sweep_emits_pooled_lines_on_step_boundaries(tmp_path, monkeypatc
     lines = []
     monkeypatch.setattr(train, "log", lines.append)
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
-    train._digest_sweep(cfg, "r", set(), include_newest=True)
+    train._digest_sweep(cfg, "r", set(), [], include_newest=True)
 
     pooled = [l for l in lines if l.startswith("[pooled]")]
     assert [int(l.split()[2]) for l in pooled] == [1, 9]   # boundaries 8 and 16
     assert all("<-8st" in l for l in pooled)
     # every step still gets its own line
     assert len([l for l in lines if l.startswith("[digest]")]) == 17
+
+
+def test_pool_survives_across_sweeps(tmp_path, monkeypatch):
+    """The watcher sweeps every couple of minutes and usually sees one or two
+    new steps. A pool local to _digest_sweep resets each call, so a step landing
+    on the boundary flushed a `[pooled]` line covering ONE step -- which is what
+    the `<-Nst` suffix caught in the first live run."""
+    import json as _json
+
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r" / "rollouts"
+    d.mkdir(parents=True)
+    lines = []
+    monkeypatch.setattr(train, "log", lines.append)
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
+
+    seen: set = set()
+    pool: list = []
+    # one step arrives per sweep, exactly as it does live
+    for step in range(1, 10):
+        (d / f"{step}.jsonl").write_text(_json.dumps(_row()) + "\n")
+        train._digest_sweep(cfg, "r", seen, pool, include_newest=True)
+
+    pooled = [l for l in lines if l.startswith("[pooled]")]
+    assert len(pooled) == 1, "expected one flush at step 8"
+    assert "<-8st" in pooled[0], f"pooled only part of the window: {pooled[0]}"
+    assert pooled[0].split()[2] == "1"          # window starts at step 1
+
+
+def test_pool_flush_reports_a_short_window_honestly(tmp_path, monkeypatch):
+    """If steps are missing the flush must say so rather than silently pooling
+    fewer -- windows of different n are not comparable."""
+    import json as _json
+
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    d = tmp_path / "r" / "rollouts"
+    d.mkdir(parents=True)
+    for step in (5, 6, 7, 8):
+        (d / f"{step}.jsonl").write_text(_json.dumps(_row()) + "\n")
+    lines = []
+    monkeypatch.setattr(train, "log", lines.append)
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
+    train._digest_sweep(cfg, "r", set(), [], include_newest=True)
+    pooled = [l for l in lines if l.startswith("[pooled]")]
+    assert len(pooled) == 1 and "<-4st" in pooled[0]

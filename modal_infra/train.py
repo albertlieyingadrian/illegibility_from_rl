@@ -169,6 +169,7 @@ def _digest_line(rows: list[dict], step: int, cap: int) -> str:
 
 
 def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
+                  pool: list | None = None,
                   include_newest: bool = False) -> None:
     """Digest every dumped step not yet reported.
 
@@ -184,8 +185,11 @@ def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
         return
     if not include_newest:
         steps = steps[:-1]
-    pool: list[dict] = []
-    pool_steps: list[int] = []
+    # Owned by the caller: a sweep usually sees one or two new steps, so a
+    # pool local to this function would flush a "pooled" line covering a single
+    # step whenever that step happened to land on the boundary.
+    if pool is None:
+        pool = []
     for step in [s for s in steps if s not in seen]:
         seen.add(step)
         rows = []
@@ -195,21 +199,21 @@ def _digest_sweep(cfg: RunConfig, run_name: str, seen: set[int],
             except Exception:
                 pass
         log(_digest_line(rows, step, cap))
-        pool += rows
-        pool_steps.append(step)
+        pool.append((step, rows))
         # Pool on absolute step boundaries so the windows of two runs line up
         # and can be compared directly.
         if step % POOL_STEPS == 0 and pool:
-            log(_digest_line(pool, pool_steps[0], cap)
+            flat = [r for _, rs in pool for r in rs]
+            log(_digest_line(flat, pool[0][0], cap)
                 .replace("[digest]", "[pooled]")
-                + f"  <-{len(pool_steps)}st")
-            pool, pool_steps = [], []
+                + f"  <-{len(pool)}st")
+            pool.clear()
 
 
 def _digest_watcher(cfg: RunConfig, run_name: str, seen: set[int],
-                    stop: threading.Event) -> None:
+                    pool: list, stop: threading.Event) -> None:
     while not stop.wait(DIGEST_EVERY_S):
-        _digest_sweep(cfg, run_name, seen)
+        _digest_sweep(cfg, run_name, seen, pool)
 
 
 def _ray_bootstrap(cfg: RunConfig) -> bool:
@@ -270,14 +274,15 @@ def _run(cfg: RunConfig, run_name: str, data_dir: str,
     # Owned here, not by the watcher threads, so the final sweep after the run
     # ends knows what has already been reported.
     digest_seen: set[int] = set()
+    digest_pool: list = []
     eval_seen: set[int] = _saved_steps(run_name)
     eval_dir = eval_data_dir(dataset_meta) if cfg.eval.enabled else None
 
     threads = [threading.Thread(target=_committer, args=(stop,), daemon=True)]
     if cfg.train.dump_rollouts:
         threads.append(threading.Thread(
-            target=_digest_watcher, args=(cfg, run_name, digest_seen, stop),
-            daemon=True))
+            target=_digest_watcher,
+            args=(cfg, run_name, digest_seen, digest_pool, stop), daemon=True))
     if cfg.eval.enabled and eval_dir is None:
         log("[eval] enabled but no eval dataset was uploaded; skipping")
     elif cfg.eval.enabled:
@@ -315,7 +320,8 @@ def _run(cfg: RunConfig, run_name: str, data_dir: str,
             t.join(timeout=30)
         try:
             if cfg.train.dump_rollouts:
-                _digest_sweep(cfg, run_name, digest_seen, include_newest=True)
+                _digest_sweep(cfg, run_name, digest_seen, digest_pool,
+                              include_newest=True)
             if eval_dir is not None:
                 _eval_sweep(cfg, run_name, eval_dir, eval_seen)
         except Exception as e:
