@@ -193,26 +193,79 @@ k23 at update 143: reward +0.586, accuracy healthy, ppo_kl 0.34, grad_norm
 1.43. The rollouts still looked fine because the generator was behind the
 broken optimizer. Do not watch reward for this failure.
 
-## Fixes implied, none yet tested
+## The literature says the same thing, and verl already ships the fix
 
-1. **`algorithm.rollout_correction.bypass_mode: False`.** Recomputes
-   old_log_prob with the TRAINING engine at collection-time weights, which
-   removes the kernel mismatch from the ratio, and is the only code path that
-   calls `compute_rollout_correction_and_add_to_batch`. Costs one extra forward
-   pass per collection. The fully-async trainer carries a purpose-built
-   `_compute_old_log_prob` override for exactly this.
-2. **Rejection sampling, `rollout_rs`** -- the brake CISPO structurally lacks.
-   "response_mask: ALWAYS updated with rejection (RS exclusions removed from
-   training)", and `rollout_is_weights = torch.where(kept, w, 0)`. It REMOVES
-   out-of-distribution tokens from the loss. Requires (1). This, not
-   `rollout_is`, was the knob worth setting.
-3. **A ppo_kl guard.** Floor 0.001; it crossed 0.01 about 20 updates before
-   grad_norm moved in both runs. Abort or drop LR at 0.01 catches both with
-   wide margin, and costs nothing.
+Two papers postdating ScaleRL diagnose exactly this.
+
+**A Step Back: Prefix Importance Ratio Stabilizes Policy Optimization**
+(arXiv 2601.22718): "CISPO adopts soft clipping, retaining all token gradients
+while only constraining their magnitudes." Under large off-policy drift
+"extreme high-ratio tokens appear more frequently, and constraining only
+gradient magnitudes is insufficient to suppress their influence"; "without hard
+filtering, a small number of extreme tokens dominate gradient updates." CISPO
+"achieves higher peak rewards but frequently suffers from abrupt training
+collapse", with "rewards abruptly drop and entropy explodes to extremely large
+values" -- which is stale-k8-tis verbatim (entropy 0.062 -> 2.234, reward
++0.38 -> -0.53).
+
+**Rethinking the Trust Region in LLM Reinforcement Learning** (arXiv
+2602.04879): "methods without a trust region (PG-IS, CISPO) ... suffer from
+growing mismatch and eventual collapse", caused by "a small subset of updates
+on negative samples that push the policy far outside the trust region" -- under
+0.5% of updates. Critically: **"a trust region is essential for stable
+training, even with very small learning rates"**, tested at 1e-6, which is our
+lr. Lowering lr is not the fix.
+
+### verl 0.8.0 already implements it: `loss_mode: dppo_tv`
+
+The registry has `dppo_tv` and `dppo_kl`, citing 2602.04879. `dppo_tv` is CISPO
+plus the missing brake:
+
+    valid_mask = torch.where(advantages > 0,
+                             (prob - old_prob) <=  clip_divergence_high,
+                             (prob - old_prob) >= -clip_divergence_low)
+    pg_losses = -advantages * truncated_ratio * log_prob * valid_mask
+
+Same `-A * sg(ratio) * log_prob` shape, multiplied by a hard 0/1 mask on
+per-token TV divergence |p - p_old|, asymmetric by advantage sign. It also
+truncates loosely (`clip_ratio_c` default 20.0) rather than at CISPO's tight
+[0.8, 1.28].
+
+**Gotcha: `clip_ratio_low/high` are REPURPOSED.** Under dppo_tv they are TV
+divergence thresholds in PROBABILITY units, not ratio units. Our 0.2/0.28 would
+mean "block if the token's probability moved by more than 0.28", which is very
+loose. verl's DPPO doc gives no recommended delta; the reference implementation
+is sail-sg/Stable-RL.
+
+### Retraction: rejection sampling / TIS is the WRONG direction
+
+2602.04879 Section 5.4 finds "TIS worsens training stability": "low-probability
+tokens, which naturally produce high-variance ratios, are the most likely to be
+truncated by TIS", which "systematically down-weights the gradient signal from
+these tokens, introducing a significant and harmful bias". Both PG-TIS and
+MiniRL-TIS "collapse prematurely and substantially underperform their
+untruncated counterparts"; "naive truncation can be as damaging as naive
+clipping". So `rollout_rs` / `rollout_is` is not the brake to reach for -- the
+brake is a divergence-based mask. Fortunate that the TIS arm was inert.
+
+They also warn that ratio-based diagnostics are "highly volatile for
+low-probability tokens" while TV divergence is stable. Noted -- though in these
+two runs ppo_kl was a clean leading indicator: a smooth exponential ramp off a
+0.001 floor with ~20 updates of warning.
+
+## Fixes, revised
+
+1. **`actor.loss_mode: dppo_tv`** with a tuned divergence threshold. Directly
+   addresses the mechanism, ships in verl, one line. Threshold must be chosen;
+   0.2/0.28 do not carry over.
+2. **A ppo_kl guard at 0.01.** Free, and it fires ~20 updates before grad_norm
+   in both runs. Not the literature's preferred diagnostic, but it worked here.
+3. **`bypass_mode: False`.** Independent of the trust-region issue: it removes
+   the vLLM/FSDP kernel mismatch from the ratio, the quantity ScaleRL fixes
+   with FP32 logits. Costs one forward pass per collection.
 4. **Lower k.** The blunt option.
 
-This story is fitted to two divergences. It is internally consistent and it
-predicts a fix, but the fix is untested.
+NOT recommended any more: `rollout_is` / `rollout_rs` (see the retraction above).
 
 ## Recommendation
 
