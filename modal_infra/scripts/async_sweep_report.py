@@ -120,16 +120,20 @@ def report(runs: list[str], target: int, force: bool) -> None:
         if not loaded or not log_path:
             print(f"{run}: no config or log available yet")
             continue
-        per_coll, per_version, mini = loaded
+        _per_coll, per_version, mini = loaded
         steps = steps_from_log(log_path)
         if not steps:
             print(f"{run}: launched, no completed steps yet")
             continue
 
-        # Only steps inside the target horizon, so a longer arm is not
-        # credited with (or penalised for) work the others never did.
-        keep = {s: r for s, r in steps.items() if s * per_coll <= target}
-        got = max(keep) * per_coll if keep else 0
+        # verl emits ONE metrics line per param version, not per collection
+        # (240 collections at trigger_parameter_sync_step=2 produce 120 lines),
+        # and its `perf/time_per_step` covers that whole window -- checked
+        # against wall-clock from the per-collection timestamps, ratio 1.02-1.07
+        # on every arm. So the line index scales by updates_per_version.
+        # Getting this wrong halves the measured rate of any trigger>1 arm.
+        keep = {s: r for s, r in steps.items() if s * per_version <= target}
+        got = max(keep) * per_version if keep else 0
         secs = sum(r.get("perf/time_per_step", 0.0) for r in keep.values())
         mean = lambda k: (sum(r.get(k, 0.0) for r in keep.values()) / len(keep)) if keep else 0.0
         last = keep[max(keep)] if keep else {}
