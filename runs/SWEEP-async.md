@@ -105,25 +105,47 @@ every step.
 
 So `stale-k8-tis` and `stale-k8-sync2` are the SAME CONFIGURATION run twice.
 
-### Two accidental replicate pairs, both split
+### Divergence is bimodal, and the tally weakly tracks k
 
-| k | run A | run B | outcome |
-|---|---|---|---|
-| 0.5 | validate-lam1e4, min entropy **0.195** | stale-k05, min entropy **0.089** | A clean, B entropy-collapsed |
-| 8 | stale-k8-sync2, max grad_norm **0.37** | stale-k8-tis, max grad_norm **553** | A clean, B catastrophic |
+`max grad_norm` over the first 240 updates separates cleanly -- every healthy
+run tops out below 0.61, the two failures are 553 and 717. There is no middle.
 
-Two independent same-config pairs, each 1-of-2 unstable. The collapse rate is
-roughly 50% and shows no dependence on k over 0.5-8.
+| run | k | max grad_norm | max ppo_kl | min entropy | |
+|---|---|---|---|---|---|
+| s26b-lam1e4 (old stack) | 0.5 | 0.52 | 0.0014 | 0.163 | ok |
+| validate-lam1e4 | 0.5 | 0.44 | 0.0014 | 0.195 | ok |
+| stale-k05 | 0.5 | 0.60 | 0.0023 | 0.089 | ok |
+| stale-k2 | 2 | 0.57 | 0.0015 | 0.154 | ok |
+| stale-k8 | 8 | 0.46 | 0.0058 | 0.144 | ok |
+| stale-k8-sync2 | 8 | 0.37 | 0.0016 | 0.183 | ok |
+| stale-k8-tis | 8 | **553.39** | 7.16 | 0.062 | **DIVERGED** @194 |
+| stale-k17-rb12 | 17 | 0.35 | 0.0024 | 0.236 | ok |
+| stale-k23 | 23 | **717.40** | 19.90 | 0.004 | **DIVERGED** @139 |
 
-Min entropy over 240 updates, by arm: 0.195 and 0.089 at k=0.5; 0.154 at k=2;
-0.183, 0.144 and 0.062 at k=8; 0.236 at k=17; 0.004 at k=23. **The spread
-within a single k is as large as the spread across k.** Entropy at update 120
-is 0.21-0.28 for every arm including both collapsers, so there is no early
-warning either.
+**0 of 4 diverged at k<=2; 2 of 5 at k>=8.** In the direction verl's "<1" advice
+and ScaleRL's k ablation both predict, but Fisher exact gives p~0.44 -- a hint,
+not a result. `min entropy` does NOT order cleanly by k (0.089 at k=0.5 is
+lower than 0.144 and 0.183 at k=8), so entropy level alone is not the
+discriminator.
 
-`stale-k23`'s collapse is therefore n=1 against a ~50% base rate: suggestive,
-not evidence. This sweep does not establish that any k in 0.5-23 is worse than
-any other.
+Since the TIS arm was inert, `stale-k8-tis` and `stale-k8-sync2` are the same
+configuration run twice, and they split: 553 vs 0.37. So at k=8 the divergence
+is not deterministic either. Both effects -- k mattering, and seed noise --
+are present at magnitudes this sweep cannot separate.
+
+### Entropy regime is unchanged from the derisking runs
+
+Checked because clip-higher (0.2/0.28) is still on and the old sweeps had an
+entropy-rebound failure mode. s26b-lam1e4, the same recipe on the OLD stack,
+over its first 240 updates: entropy 0.18-0.27, min 0.163, pg_clipfrac
+0.005-0.007. The current arms sit at 0.14-0.24 and 0.007. Same regime; the
+async rewrite did not move it.
+
+The sweep22 rebound (entropy ran away to 3.06, RUNBOOK 2.3) was the arm with
+clip-higher AND `clip_ratio_low=0.15` -- both bounds loosened. We only loosen
+the upper one. But note the two divergences here END in the same place by a
+different path: collapse first, then runaway (tis: 0.116 -> 0.062 -> 0.166 ->
+0.359 -> 2.264).
 
 ## Recommendation
 
@@ -137,14 +159,17 @@ C=36, k=8 -- ScaleRL's ablated optimum -- and the fastest arm measured, 2.7x
 the control's updates per hour. k=23 is 40% SLOWER than this and collapses, so
 saturating verl's concurrency cap is not worth chasing.
 
-Before adopting: the DEGRADATION half of this sweep is not informative. Two
-same-config replicate pairs each split 1-of-2 on stability, so single-arm
-outcomes at 240 updates carry almost no signal, and k=23's collapse cannot be
-distinguished from the base rate. What IS established is the speed ranking --
-deterministic, mechanistically explained, and confirmed by every arm landing
-on its predicted concurrency.
+Before adopting: the degradation half of this sweep is underpowered, not null.
+0/4 divergences at k<=2 against 2/5 at k>=8 points the way verl and ScaleRL
+both predict, but two same-config runs at k=8 split (grad_norm 0.37 vs 553),
+so seed noise is comparable to the effect. Single-arm outcomes at 240 updates
+should not be read as evidence about a particular k.
 
-Adopt the setting for speed. To learn anything about degradation, run 3+ seeds
-of the control and of k=8 and k=23 to 500+ updates and compare collapse RATES,
-not single trajectories. The ~50% base instability of the control recipe at
-240 updates is itself the more urgent finding.
+The experiment that settles it: 3+ seeds each of k=0.5, k=8 and k=23 to 500+
+updates, compared on DIVERGENCE RATE rather than on single trajectories. At
+the speeds measured here that is about 8 hours of wall-clock for nine runs.
+
+If divergence does replicate at k=8, the lever to reach for is an entropy
+floor, not the clip bounds: cispo-eps5 showed `clip_ratio_high` 0.28 -> 4.0 is
+inert under CISPO, and loosening `clip_ratio_low` is what produced sweep22's
+upward runaway.
