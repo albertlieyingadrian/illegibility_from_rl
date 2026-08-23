@@ -147,6 +147,73 @@ the upper one. But note the two divergences here END in the same place by a
 different path: collapse first, then runaway (tis: 0.116 -> 0.062 -> 0.166 ->
 0.359 -> 2.264).
 
+## Mechanism of the two divergences
+
+Both runs follow the identical sequence, and `dropped_stale_samples` is 0
+throughout, so nothing was discarded for staleness.
+
+1. `ppo_kl` -- the mean log-ratio gap between the trainer policy and the policy
+   that generated the sample -- rises roughly exponentially from the healthy
+   floor of 0.001, doubling every 4-6 updates.
+2. `pg_clipfrac` tracks it exactly: 0.007 -> 0.22 (k23), 0.014 -> 0.54 (tis).
+   A quarter to a half of all tokens end up pinned at the clip bound.
+3. Entropy falls monotonically through the ramp.
+4. `grad_norm` explodes only ~20 updates AFTER ppo_kl leaves baseline.
+5. The policy then degenerates -- k23 to 90-350-token stubs, tis to entropy
+   2.23 (near-uniform).
+
+### CISPO has no trust region
+
+    clipped_ratio = torch.clamp(ratio, 1 - clip_ratio_low, 1 + clip_ratio_high)
+    pg_losses = -clipped_ratio.detach() * advantages * log_prob
+
+The importance weight is always in [0.8, 1.28] and is **never zero**. A token
+whose ratio has drifted to 100 gets weight 1.28, identical to a token at 1.28.
+PPO-clip would zero its gradient; CISPO deliberately does not -- keeping rare
+high-ratio tokens contributing is its entire premise. So nothing exerts a
+restoring force on the ratio, and the update that grew it keeps being applied
+at full capped weight. **The clip is a weight cap, not a rejection.**
+
+At k=0.5 the loop cannot start: the rollout policy IS the current policy and
+the ratio sits at 1.001. Under staleness the ratio starts genuinely elevated --
+k23 was already at ppo_kl 0.0066 and clipfrac 0.040 at update 120, 6x the
+healthy floor -- and the loop catches.
+
+### The ratio also carries a systematic bias floor
+
+`bypass_mode: True` (verl's fully-async default) sets `old_log_probs =
+rollout_log_probs`, so the ratio is pi_theta(FSDP bf16) / pi(vLLM bf16): it
+contains the generator/trainer kernel mismatch, not only policy drift. That is
+precisely the quantity ScaleRL removes with FP32 logits at the head, worth
+0.52 -> 0.61 on their asymptote. Our 0.001 baseline ppo_kl is that floor.
+
+### Reward is a lagging indicator; ppo_kl is the leading one
+
+k23 at update 143: reward +0.586, accuracy healthy, ppo_kl 0.34, grad_norm
+1.43. The rollouts still looked fine because the generator was behind the
+broken optimizer. Do not watch reward for this failure.
+
+## Fixes implied, none yet tested
+
+1. **`algorithm.rollout_correction.bypass_mode: False`.** Recomputes
+   old_log_prob with the TRAINING engine at collection-time weights, which
+   removes the kernel mismatch from the ratio, and is the only code path that
+   calls `compute_rollout_correction_and_add_to_batch`. Costs one extra forward
+   pass per collection. The fully-async trainer carries a purpose-built
+   `_compute_old_log_prob` override for exactly this.
+2. **Rejection sampling, `rollout_rs`** -- the brake CISPO structurally lacks.
+   "response_mask: ALWAYS updated with rejection (RS exclusions removed from
+   training)", and `rollout_is_weights = torch.where(kept, w, 0)`. It REMOVES
+   out-of-distribution tokens from the loss. Requires (1). This, not
+   `rollout_is`, was the knob worth setting.
+3. **A ppo_kl guard.** Floor 0.001; it crossed 0.01 about 20 updates before
+   grad_norm moved in both runs. Abort or drop LR at 0.01 catches both with
+   wide margin, and costs nothing.
+4. **Lower k.** The blunt option.
+
+This story is fitted to two divergences. It is internally consistent and it
+predicts a fix, but the fix is untested.
+
 ## Recommendation
 
     async:
