@@ -359,3 +359,36 @@ def test_digest_reports_updates_not_collections(tmp_path, monkeypatch):
     # A single rb=12 collection already spans more than POOL_STEPS updates, so
     # it must flush on its own rather than sitting in the pool forever.
     assert len([l for l in lines if l.startswith("[pooled]")]) == 3
+
+
+# --- ppo_kl alarm ------------------------------------------------------------
+
+def _kl_line(step, kl):
+    return (f"(FullyAsyncTrainer pid=1) step:{step} - training/epoch:0.0 - "
+            f"actor/pg_clipfrac:0.01 - actor/ppo_kl:{kl} - "
+            f"actor/grad_norm:0.3 - perf/time_per_step:14.0\n").encode()
+
+
+def test_kl_alarm_fires_once_on_crossing_then_per_decade():
+    st = {}
+    # Healthy floor: silent.
+    assert all(train._kl_alarm(_kl_line(s, 0.001), st) is None for s in range(1, 20))
+    first = train._kl_alarm(_kl_line(120, 0.0121), st)
+    assert first and "0.0121" in first and "step 120" in first
+    # Same decade -> no repeat.
+    assert train._kl_alarm(_kl_line(121, 0.05), st) is None
+    # Next decade -> one more line.
+    nxt = train._kl_alarm(_kl_line(139, 0.1411), st)
+    assert nxt and "first crossed at 120" in nxt
+
+
+def test_kl_alarm_ignores_lines_without_a_step():
+    assert train._kl_alarm(b"some other actor/ppo_kl:5.0 log line\n", {}) is None
+
+
+def test_kl_alarm_would_have_caught_both_observed_divergences():
+    # stale-k23 and stale-k8-tis, real values at the update where each first
+    # exceeded the threshold, and the grad_norm still healthy at that point.
+    for step, kl in ((133, 0.0361), (192, 0.0354)):
+        st = {}
+        assert train._kl_alarm(_kl_line(step, kl), st) is not None

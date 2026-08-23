@@ -59,6 +59,7 @@ def build(cfg: RunConfig, run_name: str, data_dir: str) -> list[str]:
         "data.gen_batch_size=1",
         "data.return_raw_chat=True",
         f"data.max_prompt_length={cfg.data.max_prompt_tokens}",
+        *([f"data.seed={t.seed}"] if t.seed is not None else []),
         f"data.max_response_length={r.max_response_length}",
         "data.filter_overlong_prompts=True",
         f"+data.apply_chat_template_kwargs.enable_thinking={m.enable_thinking}",

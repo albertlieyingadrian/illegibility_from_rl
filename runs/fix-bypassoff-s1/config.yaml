@@ -1,0 +1,50 @@
+# FIX STUDY arm: staleness 23 + recomputed old_log_prob (bypass_mode off)   (seed 1)
+#
+# Does any of the proposed fixes stop the high-staleness divergence? Four
+# conditions x 3 seeds, 240 updates each, everything else the base recipe
+# (lambda=1e-4, ppo_mini_batch_size 4).
+#
+# Three conditions sit at staleness 23 (C=96, k=23), which diverged at update
+# 139 on its single previous run -- the fastest reliable reproduction. The
+# fourth is the low-staleness reference.
+#
+# The ppo_kl guard is NOT an arm: it is warn-only instrumentation now running
+# on every arm (modal_infra/train.py, PPO_KL_ALARM), so this study also
+# measures its lead time over grad_norm on however many arms diverge.
+#
+# THIS ARM: attacks the bias floor rather than the trust region. verl's
+# fully-async recipe defaults algorithm.rollout_correction.bypass_mode
+# to True, which sets old_log_probs = rollout_log_probs, so the ratio
+# is pi_theta(FSDP bf16) / pi(vLLM bf16) and carries the
+# generator/trainer kernel mismatch as a systematic floor -- the
+# quantity ScaleRL removes with FP32 logits, worth 0.52 -> 0.61 on
+# their asymptote. Turning it off recomputes old_log_prob with the
+# TRAINING engine at collection-time weights, leaving a pure policy
+# ratio. Costs one extra forward pass per collection.
+#
+# UNEXERCISED CODE PATH: this routes through the fully-async trainer's
+# _compute_old_log_prob, which save/restores model versions across the
+# trigger window. If it fails it fails on its own; the other three
+# conditions still answer the question. It also switches
+# rollout_correction into metrics-only mode, so the off-policy
+# diagnostics get logged without any correction being applied.
+#
+# Read on DIVERGENCE RATE out of 3, not on single trajectories: two same-config
+# runs in the previous sweep split (max grad_norm 0.37 vs 553). Healthy runs
+# top out below 0.61; the two failures were 553 and 717, so the readout is
+# unambiguous per run.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 23.0
+
+verl_overrides:
+  - algorithm.rollout_correction.bypass_mode=False
+
+train:
+  updates: 240
+  save_freq: 120
+  seed: 1
+
+eval:
+  every_steps: 120

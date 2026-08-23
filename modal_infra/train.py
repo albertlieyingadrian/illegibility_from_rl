@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -142,6 +143,38 @@ DIGEST_EVERY_S = 120
 # Pooling 8 gets you ~32 problems and SE ~0.09, which is the coarsest thing
 # worth reading a trend off.
 POOL_STEPS = 8
+
+
+# CISPO clamps the importance weight into [1-low, 1+high] and never zeroes it,
+# so it has no trust region and nothing restores a ratio that has started to
+# grow (arXiv 2602.04879; runs/SWEEP-async.md). In both observed divergences
+# `actor/ppo_kl` left its ~0.001 floor and rose exponentially for ~20 updates
+# before `actor/grad_norm` moved at all, while reward still looked healthy --
+# the generator lags the broken optimizer, so reward is NOT the alarm.
+#
+# Warn only, never abort: a run that is diverging is the observation.
+PPO_KL_ALARM = 0.01
+_KL_RE = re.compile(rb"step:(\d+) - .*?actor/ppo_kl:([-\d.eE+]+)")
+
+
+def _kl_alarm(line: bytes, state: dict) -> str | None:
+    m = _KL_RE.search(line)
+    if not m:
+        return None
+    step, kl = int(m.group(1)), float(m.group(2))
+    if kl < PPO_KL_ALARM:
+        return None
+    if state.get("first") is None:
+        state["first"] = step
+        return (f"[alarm] actor/ppo_kl {kl:.4f} > {PPO_KL_ALARM} at verl step "
+                f"{step} -- CISPO has no trust region; this led grad_norm by "
+                f"~20 updates in both prior divergences")
+    # After the first crossing, one line per decade so the log stays readable.
+    decade = int(kl / PPO_KL_ALARM) // 10
+    if decade > state.get("decade", 0):
+        state["decade"] = decade
+        return f"[alarm] actor/ppo_kl {kl:.4f} at verl step {step} (first crossed at {state['first']})"
+    return None
 
 
 def _digest_line(rows: list[dict], step: int, cap: int) -> str:
@@ -312,7 +345,11 @@ def _run(cfg: RunConfig, run_name: str, data_dir: str,
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
+        kl_state: dict = {}
         for line in proc.stdout:
+            alarm = _kl_alarm(line, kl_state)
+            if alarm:
+                log(alarm)
             # Same lock as the supervisor threads, so their lines interleave
             # cleanly with verl's instead of tearing.
             with _LOG_LOCK:

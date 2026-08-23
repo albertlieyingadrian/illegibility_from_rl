@@ -117,6 +117,15 @@ class ActorConfig(_Base):
     # cispo: loss = -sg(clip(ratio)) * A * log_prob. Bounds the importance
     # weight but every token keeps a gradient path. +0.047 raw accuracy over a
     # simultaneous matched control AND shorter, at no new hyperparameters.
+    #
+    # cispo has NO trust region: the weight is clamped into [1-low, 1+high] and
+    # is never zero, so a token at ratio 100 is weighted like one at 1.28 and
+    # nothing restores the ratio. Fine at k~0.5 where the ratio sits at 1.001;
+    # it is what diverged both high-staleness arms (see runs/SWEEP-async.md).
+    # `dppo_tv` is cispo plus a hard 0/1 mask on per-token TV divergence
+    # |p - p_old| (arXiv 2602.04879, shipped in verl). Under dppo_tv the clip
+    # fields are REPURPOSED as divergence thresholds in probability units;
+    # verl's reference script uses 0.15/0.15 with clip_ratio_c=10000.
     loss_mode: str = "cispo"
     # Dr. GRPO. GRPO's division by the group reward std CANCELS the length
     # coefficient outright in groups of uniform correctness -- measured
@@ -301,6 +310,12 @@ class TrainConfig(_Base):
     # at mb=4 / ppu=16 that made "1600 steps" mean 6,400 updates, 4x the run it
     # claimed to reproduce.
     updates: int = 1600
+    # verl's dataloader seed (`data.seed`). Changes prompt order, which is the
+    # only seed knob that matters here: the async pipeline is nondeterministic
+    # regardless -- sample arrival order depends on generation timing -- so
+    # replicates differ even at a fixed seed. Set it anyway so a replicate is
+    # labelled rather than anonymous.
+    seed: int | None = None
     # Model weights ONLY. Adding the optimizer makes a 1.7B checkpoint ~18GB
     # instead of ~3.4GB; at save_freq 25 that is ~1.2TB per 1,600-step run.
     save_freq: int = 200

@@ -1,0 +1,33 @@
+# FIX STUDY arm: staleness 0.5 -- the low-k reference   (seed 3)
+#
+# Does any of the proposed fixes stop the high-staleness divergence? Four
+# conditions x 3 seeds, 240 updates each, everything else the base recipe
+# (lambda=1e-4, ppo_mini_batch_size 4).
+#
+# Three conditions sit at staleness 23 (C=96, k=23), which diverged at update
+# 139 on its single previous run -- the fastest reliable reproduction. The
+# fourth is the low-staleness reference.
+#
+# The ppo_kl guard is NOT an arm: it is warn-only instrumentation now running
+# on every arm (modal_infra/train.py, PPO_KL_ALARM), so this study also
+# measures its lead time over grad_norm on however many arms diverge.
+#
+# THIS ARM: 'just lower k', and the reference rate. 0 of 4 runs at k<=2 have
+# diverged so far. Note arXiv 2602.04879 reports that a trust region
+# is needed 'even with very small learning rates' (they tested 1e-6,
+# our lr), so low k is expected to postpone divergence rather than
+# remove it -- 240 updates may simply be too short to see it here.
+#
+# Read on DIVERGENCE RATE out of 3, not on single trajectories: two same-config
+# runs in the previous sweep split (max grad_norm 0.37 vs 553). Healthy runs
+# top out below 0.61; the two failures were 553 and 717, so the readout is
+# unambiguous per run.
+extends: ../../modal_infra/configs/base.yaml
+
+train:
+  updates: 240
+  save_freq: 120
+  seed: 3
+
+eval:
+  every_steps: 120
