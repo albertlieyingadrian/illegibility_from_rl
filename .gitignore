@@ -220,7 +220,7 @@ __marimo__/
 runs/**
 !runs/
 !runs/*/
-!runs/README.md
+!runs/*.md
 !runs/*/config.yaml
 !runs/*/*.md
 

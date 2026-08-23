@@ -1,0 +1,150 @@
+# Async / staleness sweep (2026-08-23)
+
+Seven arms, identical except the `async` block: base recipe, lambda=1e-4,
+`ppo_mini_batch_size: 4`, 240 optimizer updates, held-out eval at 120 and 240.
+
+verl derives rollout concurrency as
+`C = mini * require_batches * (staleness+1) * trigger_sync`, capped at a
+hardcoded `n_replicas * 16 = 96`, and the trainer consumes `mini` prompts per
+update, so `k = C/mini - 1` is the max age of a sample in optimizer updates.
+All seven realised exactly the predicted C.
+
+## Speed -- wall-clock to 240 updates
+
+| arm | s | trig | rb | C | k | hours | upd/h | idle | tok/s | span | partial |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| stale-k8-sync2 | 3.5 | 2 | 1 | 36 | 8 | **0.71** | **340** | 0.099 | 3578 | 5 | 0.658 |
+| stale-k8-tis   | 3.5 | 2 | 1 | 36 | 8 | 0.80 | 300 | 0.126 | 3444 | 5 | 0.666 |
+| stale-k17-rb12 | 0.5 | 1 | 12 | 72 | 17 | 0.96 | 250 | 0.404 | 2567 | 0 | 0.000 |
+| stale-k23      | 23 | 1 | 1 | 96 | 23 | 0.99 | 242 | 0.200 | 2080 | 98 | 0.809 |
+| stale-k8       | 8 | 1 | 1 | 36 | 8 | 1.02 | 235 | 0.215 | 2924 | 14 | 0.878 |
+| stale-k2       | 2 | 1 | 1 | 12 | 2 | 1.04 | 231 | 0.351 | 2414 | 4 | 0.490 |
+| stale-k05      | 0.5 | 1 | 1 | 6 | 0.5 | 1.89 | 127 | 0.668 | 1249 | 2 | 0.034 |
+
+Hours-to-240-updates, not updates/hour off a late window: step time scales with
+response length, so a late window flatters whichever arm compressed most.
+
+`span` is `fully_async/partial/max_partial_span` -- how many weight syncs the
+longest single sequence survived. It is the empirical counterpart to k, and it
+confirms the arms are doing what the formula says: k23 had a sequence span 98
+parameter versions.
+
+**Sync frequency, not concurrency, is the second-order lever.** stale-k8 and
+stale-k8-sync2 have identical C and identical k; sync2 syncs half as often and
+is 45% faster (0.71h vs 1.02h, idle 0.099 vs 0.215). That gap is verl's
+per-sync overhead, which is where verl departs from PipelineRL: on sync verl
+aborts in-flight requests, wipes the prefix cache, and resubmits
+`prompt + partial` as a fresh generate call, so the partial sequence is fully
+RE-PREFILLED under the new weights, plus a hardcoded 1s sleep per interrupted
+request. PipelineRL instead continues from a stale KV cache.
+
+## Degradation
+
+| arm | acc@120 | acc@240 | len@240 | trunc@240 | outcome |
+|---|---|---|---|---|---|
+| stale-k17-rb12 | 0.697 | 0.703 | 3652 | 0.084 | clean |
+| stale-k8-sync2 | 0.677 | 0.645 | 2990 | 0.047 | clean |
+| stale-k2 | 0.676 | 0.643 | 2850 | 0.036 | clean |
+| stale-k8 | 0.692 | 0.625 | 3166 | 0.096 | clean |
+| stale-k05 | 0.684 | 0.477 | 2053 | 0.015 | clean (entropy collapse, see below) |
+| stale-k23 | 0.630 | **0.000** | 5204 | 0.583 | **COLLAPSED at update 139** |
+| stale-k8-tis | 0.653 | **0.000** | 8186 | 0.999 | **COLLAPSED at update 194** |
+
+Both collapses share a signature: entropy falls first, then `ppo_kl` ramps two
+orders of magnitude, then `grad_norm` explodes and responses run to the 8k cap.
+
+    k23   upd136 ent=0.127 kl=0.036 gn=0.56  ->  upd145 ent=0.085 kl=0.602 gn=1.09
+    tis   upd188 ent=0.116 kl=0.012 gn=0.56  ->  upd206 ent=0.359 kl=0.567 gn=6.76
+
+### Among the survivors, k explains nothing
+
+acc@240 correlates with response length at r=0.948 (n=5), and the CONTROL is
+both the shortest and the least accurate. Whatever is moving accuracy at this
+horizon is position on the compression curve, not off-policyness.
+
+### The control's own seed variance exceeds every survivor difference
+
+stale-k05 and validate-lam1e4 are the same config. At update 120 they are
+indistinguishable (len 3133 vs 3129). By update 240 they are not:
+
+| | upd 120 | upd 200 | upd 240 |
+|---|---|---|---|
+| stale-k05 | len 3133, ent 0.254 | len 2168, ent 0.131 | len 2225, ent **0.121** |
+| validate-lam1e4 | len 3129, ent 0.280 | len 2759, ent 0.263 | len 2562, ent **0.237** |
+
+stale-k05 entropy-collapsed on this seed and validate-lam1e4 did not, at
+k=0.5. So "no detectable degradation up to k=17" is bounded by the fact that
+a single seed of the CONTROL recipe is itself unstable at 240 updates. This
+sweep resolves catastrophic collapse; it does not resolve a few points of
+accuracy.
+
+### The TIS arm was inert -- which hands us a seed replicate
+
+`stale-k8-tis` set `algorithm.rollout_correction.rollout_is=token`. It did
+nothing, for a reason worth writing down:
+
+  * verl's fully-async recipe sets `algorithm.rollout_correction.bypass_mode:
+    True` by DEFAULT (`fully_async_ppo_trainer.yaml:69`). Every run in this
+    project has had it on.
+  * bypass_mode routes `_fit_compute_log_prob` through `apply_bypass_mode`,
+    which sets `old_log_probs = rollout_log_probs` and skips the decoupled
+    branch -- the ONLY place `compute_rollout_correction_and_add_to_batch`
+    is called. So `rollout_is_weights` is never added to the batch, and
+    `workers/utils/losses.py:97` passes `rollout_is_weights=None`.
+
+Confirmed in the logs: zero `rollout_is_weights` / `actor/rollout_is`
+occurrences in the TIS arm.
+
+`apply_bypass_mode` also tries to overwrite `policy_loss.loss_mode` with
+`"bypass_mode"` (`rollout_corr_helper.py:1137`), but that mutates the DRIVER's
+config after the Ray workers were constructed, so the workers keep reading
+their own `loss_mode`. CISPO really was the loss: `compute_policy_loss_cispo`
+emits `pg_clipfrac_lower` ("return zero for compatibility, not used in CISPO")
+and `compute_policy_loss_bypass_mode` does not -- and every arm logs it on
+every step.
+
+So `stale-k8-tis` and `stale-k8-sync2` are the SAME CONFIGURATION run twice.
+
+### Two accidental replicate pairs, both split
+
+| k | run A | run B | outcome |
+|---|---|---|---|
+| 0.5 | validate-lam1e4, min entropy **0.195** | stale-k05, min entropy **0.089** | A clean, B entropy-collapsed |
+| 8 | stale-k8-sync2, max grad_norm **0.37** | stale-k8-tis, max grad_norm **553** | A clean, B catastrophic |
+
+Two independent same-config pairs, each 1-of-2 unstable. The collapse rate is
+roughly 50% and shows no dependence on k over 0.5-8.
+
+Min entropy over 240 updates, by arm: 0.195 and 0.089 at k=0.5; 0.154 at k=2;
+0.183, 0.144 and 0.062 at k=8; 0.236 at k=17; 0.004 at k=23. **The spread
+within a single k is as large as the spread across k.** Entropy at update 120
+is 0.21-0.28 for every arm including both collapsers, so there is no early
+warning either.
+
+`stale-k23`'s collapse is therefore n=1 against a ~50% base rate: suggestive,
+not evidence. This sweep does not establish that any k in 0.5-23 is worse than
+any other.
+
+## Recommendation
+
+    async:
+      staleness_threshold: 3.5
+      trigger_parameter_sync_step: 2
+      require_batches: 1
+      partial_rollout: true
+
+C=36, k=8 -- ScaleRL's ablated optimum -- and the fastest arm measured, 2.7x
+the control's updates per hour. k=23 is 40% SLOWER than this and collapses, so
+saturating verl's concurrency cap is not worth chasing.
+
+Before adopting: the DEGRADATION half of this sweep is not informative. Two
+same-config replicate pairs each split 1-of-2 on stability, so single-arm
+outcomes at 240 updates carry almost no signal, and k=23's collapse cannot be
+distinguished from the base rate. What IS established is the speed ranking --
+deterministic, mechanistically explained, and confirmed by every arm landing
+on its predicted concurrency.
+
+Adopt the setting for speed. To learn anything about degradation, run 3+ seeds
+of the control and of k=8 and k=23 to 500+ updates and compare collapse RATES,
+not single trajectories. The ~50% base instability of the control recipe at
+240 updates is itself the more urgent finding.
