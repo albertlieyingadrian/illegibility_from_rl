@@ -1,0 +1,43 @@
+# BALANCE STUDY arm: s=0.5 t=2 + FP32 logits -- THE RECOMMENDED POINT
+#
+# The recommended operating point plus the measurements needed to read it:
+# accuracy, updates/hour, and BOTH idle ratios. 240 updates, base recipe
+# (lambda=1e-4, ppo_mini_batch_size 4, cispo).
+#
+# WHY BOTH IDLE RATIOS. Existing runs show the rollouter at ~0.001 idle for
+# every C >= 12 while the trainer idles 0.10-0.35. The generators are already
+# saturated, so staleness cannot balance the pipeline -- past a point it only
+# adds off-policyness. If the split is wrong it is a GPU ALLOCATION problem,
+# which is what the 7/1 arm tests.
+#
+# THIS ARM: C=12, k=2. The operating point the sweep argues for: 0 of 7 runs have
+# diverged at k<=2, and k>2 buys only 1.14x more speed. Plus FP32
+# logits.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+
+verl_overrides:
+  # ScaleRL's largest single reported lever: FP32 at the LM head lifted
+  # their asymptote 0.52 -> 0.61, because the generator/trainer logprob
+  # gap feeds straight into the IS ratio. Qwen3 is not special-cased in
+  # verl's monkey_patch, so it falls through to dense_common's
+  # forward_with_torch_backend -> FusedLinearForPPO, which casts logits
+  # to float32. TRAINER SIDE ONLY -- vLLM still emits bf16 logprobs, so
+  # this is half of ScaleRL's fix.
+  #
+  # Readout: under bypass_mode=True, old_log_probs ARE the rollout log
+  # probs, so actor/ppo_kl is exactly the generator/trainer gap. Compare
+  # against bal-t2-bf16 at matched staleness.
+  - actor_rollout_ref.model.use_fused_kernels=True
+  - actor_rollout_ref.model.fused_kernel_options.impl_backend=torch
+
+train:
+  updates: 240
+  save_freq: 120
+  seed: 2
+
+eval:
+  every_steps: 120

@@ -30,6 +30,7 @@ VOLUME = "illegibility"
 WANT = [
     "perf/time_per_step", "perf/throughput", "fully_async/trainer/idle_ratio",
     "fully_async/static/max_concurrent_samples",
+    "fully_async/rollouter/idle_ratio",
     "fully_async/static/max_required_samples",
     "fully_async/count/stale_trajectory_processed",
     "fully_async/count/dropped_stale_samples",
@@ -51,11 +52,18 @@ def fetch(remote: str, local: str, force: bool = False) -> str | None:
 def steps_from_log(path: str) -> dict[int, dict]:
     """{collection index -> metrics} from verl's `step:N - k:v - k:v` lines."""
     out = {}
+    roll: dict[int, float] = {}
     for line in open(path, errors="ignore"):
-        if " - perf/time_per_step:" not in line:
-            continue
         m = re.search(r"step:(\d+) - ", line)
         if not m:
+            continue
+        # The rollouter emits its own `step:N - fully_async/rollouter/...` line
+        # with no perf/time_per_step on it, so it has to be picked up separately
+        # or inference-side idle is silently absent from the report.
+        v = re.search(r"fully_async/rollouter/idle_ratio:([-\d.eE+]+)", line)
+        if v and int(m.group(1)) > 0:
+            roll[int(m.group(1))] = float(v.group(1))
+        if " - perf/time_per_step:" not in line:
             continue
         row = {}
         for key in WANT:
@@ -66,6 +74,8 @@ def steps_from_log(path: str) -> dict[int, dict]:
                 except ValueError:
                     pass
         out[int(m.group(1))] = row
+    for k, v in roll.items():
+        out.setdefault(k, {})["fully_async/rollouter/idle_ratio"] = v
     return out
 
 
@@ -143,6 +153,7 @@ def report(runs: list[str], target: int, force: bool) -> None:
             upd_h=(got / (secs / 3600)) if secs else 0.0,
             conc=conc, k=(conc / mini - 1) if conc else 0.0,
             idle=mean("fully_async/trainer/idle_ratio"),
+            ridle=mean("fully_async/rollouter/idle_ratio"),
             tok_s=mean("perf/throughput"),
             span=max((r.get("fully_async/partial/max_partial_span", 0.0)
                       for r in keep.values()), default=0.0),
@@ -160,12 +171,12 @@ def report(runs: list[str], target: int, force: bool) -> None:
     print(f"\n=== SPEED: wall-clock to {target} optimizer updates "
           f"(ranked; incomplete arms flagged) ===")
     print(f"{'run':<18}{'upd':>5}{'hours':>7}{'upd/h':>8}{'C':>5}{'k':>6}"
-          f"{'idle':>7}{'tok/s':>8}{'span':>6}{'part':>7}")
+          f"{'tr_idle':>8}{'ro_idle':>8}{'tok/s':>8}{'span':>6}")
     for r in sorted(rows, key=lambda r: -r["upd_h"]):
         flag = "" if r["updates"] >= target else f"  <- only {r['updates']}/{target}"
         print(f"{r['run']:<18}{r['updates']:>5}{r['hours']:>7.2f}{r['upd_h']:>8.0f}"
-              f"{r['conc']:>5.0f}{r['k']:>6.1f}{r['idle']:>7.3f}{r['tok_s']:>8.0f}"
-              f"{r['span']:>6.0f}{r['partial']:>7.3f}{flag}")
+              f"{r['conc']:>5.0f}{r['k']:>6.1f}{r['idle']:>8.3f}{r['ridle']:>8.3f}"
+              f"{r['tok_s']:>8.0f}{r['span']:>6.0f}{flag}")
 
     print(f"\n=== DEGRADATION: held-out eval (500 problems x 4, SE ~0.02) ===")
     pts = sorted({u for r in rows for u in r["ev"]})

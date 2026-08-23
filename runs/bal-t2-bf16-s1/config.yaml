@@ -1,0 +1,27 @@
+# BALANCE STUDY arm: s=0.5 t=2, bf16 logits -- FP32 ATTRIBUTION CONTROL
+#
+# The recommended operating point plus the measurements needed to read it:
+# accuracy, updates/hour, and BOTH idle ratios. 240 updates, base recipe
+# (lambda=1e-4, ppo_mini_batch_size 4, cispo).
+#
+# WHY BOTH IDLE RATIOS. Existing runs show the rollouter at ~0.001 idle for
+# every C >= 12 while the trainer idles 0.10-0.35. The generators are already
+# saturated, so staleness cannot balance the pipeline -- past a point it only
+# adds off-policyness. If the split is wrong it is a GPU ALLOCATION problem,
+# which is what the 7/1 arm tests.
+#
+# THIS ARM: identical but for the head precision. Without it, 'we ran with FP32
+# and got X' says nothing about what FP32 did.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+
+train:
+  updates: 240
+  save_freq: 120
+  seed: 1
+
+eval:
+  every_steps: 120
