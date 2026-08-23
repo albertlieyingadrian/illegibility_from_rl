@@ -63,6 +63,19 @@ mb=4 alone is catastrophic. It exists to make the PPO ratio depart from 1 so the
 clip bound binds at all; with mb=16 the ratio is ~1 by construction and any clip
 change is inert. Never ship one without the other.
 
+**OBSOLETE under the async stack (2026-08-23).** That mechanism was
+multi-minibatch drift within a collection, under vanilla PPO-clip. The
+fully-async recipe runs `require_batches: 1` with `bypass_mode: True`, i.e. ONE
+optimizer update per anchor and `old_log_probs = rollout_log_probs`, so the
+ratio departs from 1 because of the generator/trainer gap and staleness, not
+because of mb. Measured: mean ppo_kl 0.00100-0.00116 and pg_clipfrac
+0.0058-0.0071 at BOTH mb=4 and mb=48. Mini-batch size is now free with respect
+to the clip regime, and the mb=16 -> 0.029 catastrophe should not be expected to
+replicate. Keep mb=4 anyway, for a different reason: on hours-to-a-given-CoT-
+length, which is the axis that matters, mb=48 is 1.61h to <4000 tokens against
+mb=4's 1.00h and 0.37h for mb=4 at C=36 with trigger_parameter_sync_step=2.
+See runs/SWEEP-async.md and runs/FIX-STUDY.md.
+
 ### 2.4 lr 1e-6 — MEDIUM confidence, and the ladder deserves redoing
 The sweep19 ladder at lambda=0 (conditional accuracy):
 
