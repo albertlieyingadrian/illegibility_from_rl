@@ -85,3 +85,58 @@ upd/h.
 To get t=4's speed safely, the demonstrated route is `loss_mode: dppo_tv`,
 which was 0/3 at k=23 where CISPO was 4/4. That result is also a 240-update
 result and now needs re-running at 480 before it can be trusted.
+
+---
+
+# Addendum: resume and >24h runs (2026-08-24)
+
+Modal caps function timeout at **24 hours** ("timeout durations between 1
+second and 24 hours"), and **"All Modal Functions are subject to preemption by
+default"** -- non-preemptible exists but is unavailable for GPU workloads. A
+10k-update run therefore WILL be interrupted, and survives only via
+checkpoint + retry + resume.
+
+**Retries fire on timeout.** Probe: three attempts, each with a fresh clock,
+then `FunctionTimeoutError`. So the 24h cap is a restart boundary, not a wall.
+
+**Resume works, fully.** Verified by kill-and-relaunch (the first attempt at
+this test was mis-designed -- a 12-minute timeout against ~8 minutes of vLLM
+boot, so it thrashed without ever training):
+
+    PHASE1 trained to verl global_steps 40, checkpoints at versions 10 and 20
+    container killed
+    PHASE2 "Setting global step to 41", first step 42
+           = current_param_version 20 * trigger 2 + 1, exactly as verl computes
+
+And it restores everything, not just weights:
+
+    Loaded model from ...        x2 ranks
+    Loaded optimizer from ...    x2 ranks
+    Loaded lr_scheduler from ... x2 ranks
+    Loaded rng from ...          x2 ranks
+
+No discontinuity across the seam -- grad_norm 0.157/0.171/0.185 before,
+0.163/0.232/0.217 after; entropy 0.238/0.271/0.239 before, 0.216/0.283/0.294
+after. Both inside normal step-to-step variation, which is what a *restored*
+Adam looks like; a reset one shows a step change.
+
+**This only holds if `save_contents` includes `optimizer`, which base.yaml does
+not.** Config now warns when resume is on without it.
+
+## Checkpoint economics, measured
+
+`run.py clean resume-test --dry-run` on real checkpoints: 6 optimizer shards
+over 3 checkpoints = **41.3 GB**, i.e. **13.8 GB of optimizer state per
+checkpoint** against 3.4 GB of weights.
+
+| save_freq | ckpts over 10k | weights only | + optimizer | + optimizer, pruned to newest 2 |
+|---|---|---|---|---|
+| 120 | 83 | 286 GB | 1428 GB | **314 GB** |
+| 1000 | 10 | 34 GB | 172 GB | 62 GB |
+
+Costs: a volume delete is a metadata op (1.54s for a 1.7 GB shard, most of it
+CLI startup) and runs off the training path, so pruning is ~0%. The real cost
+is the WRITE -- 6.8s measured for a 3.4 GB weights-only checkpoint, so ~34s
+extrapolated at ~17 GB, which at save_freq 120 is **+1.8% wall clock**.
+
+Worth it: 1.8% against losing Adam's moments at every interruption.

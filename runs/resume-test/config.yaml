@@ -5,10 +5,13 @@
 # it restarted before any checkpoint existed, so it began from scratch. Every
 # multi-day run depends entirely on a code path with zero evidence behind it.
 #
-# HOW THIS FORCES THE PRODUCTION PATH. Modal's timeout is capped at 24h and
-# retries fire on timeout with a fresh clock (verified). timeout_hours 0.2 =
-# 12 minutes reproduces exactly that -- timeout, retry, resume from the last
-# checkpoint -- in minutes rather than a day.
+# DESIGN, second attempt. The first used timeout_hours 0.2 to force a retry.
+# That was wrong: vLLM takes ~8 minutes to boot, so a 12-minute window left no
+# room to train, and attempts 2-4 timed out mid-startup and thrashed. Whether
+# retries fire on timeout is ALREADY settled separately (a probe: three
+# attempts, each with a fresh clock, then FunctionTimeoutError), so this run
+# tests only the other half -- does the LOAD path work -- by running normally,
+# being killed after a checkpoint lands, and being relaunched by hand.
 #
 # WHAT TO CHECK IN THE LOG
 #   1. >1 "===== RUN START"
@@ -25,9 +28,6 @@ async:
   staleness_threshold: 0.5
   trigger_parameter_sync_step: 2
 
-resources:
-  timeout_hours: 0.2
-
 train:
   updates: 200
   save_freq: 20
@@ -35,7 +35,7 @@ train:
     - model
     - optimizer
     - extra
-  max_retries: 3
+  max_retries: 0
   resume: auto
 
 eval:
