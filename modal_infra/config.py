@@ -247,7 +247,14 @@ class ResourcesConfig(_Base):
     train_gpus: int = 2        # trainer GPUs PER train node
     cpu: int = 48
     memory_mb: int = 262144
-    timeout_hours: int = 24
+    # Modal's hard ceiling is 24h ("timeout durations between 1 second and 24
+    # hours"), and a 10k-update run does not fit under it at any speed we have
+    # measured below ~420 upd/h. Retries DO fire on a timeout (verified: three
+    # attempts, each with a fresh clock, then FunctionTimeoutError), and each
+    # retry resumes from the last checkpoint, so the cap is a restart boundary
+    # rather than a wall -- provided resume actually works. Float so a resume
+    # test can force the boundary in minutes instead of a day.
+    timeout_hours: float = 24
 
     @property
     def total_rollout_gpus(self) -> int:
@@ -440,6 +447,18 @@ class RunConfig(_Base):
                         f"({self.async_.require_batches} x "
                         f"{self.async_.trigger_parameter_sync_step} = "
                         f"{per_version}); verl only counts whole weight syncs")
+        # A resume without optimizer state silently restarts Adam from zero.
+        # Harmless for a run that never restarts; wrong for anything long
+        # enough to cross Modal's 24h timeout, which is every multi-day run.
+        if (self.train.resume != "disable" and self.train.save_freq > 0
+                and "optimizer" not in self.train.save_contents):
+            import warnings
+            warnings.warn(
+                "train.resume is on but save_contents omits 'optimizer': any "
+                "restart will reset Adam's moments to zero, injecting a "
+                "~1000-step warmup transient at every resume. Fine if this run "
+                "will never restart; add 'optimizer' for anything that might "
+                "cross the 24h timeout.", stacklevel=2)
         if self.eval.enabled:
             if not self.eval.eval_file:
                 raise ValueError("eval.enabled requires eval.eval_file")

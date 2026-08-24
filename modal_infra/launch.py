@@ -144,7 +144,7 @@ def _sized(fn, cfg: RunConfig):
     r = cfg.resources
     return fn.with_options(
         gpu=r.gpu_spec, cpu=r.cpu, memory=r.memory_mb,
-        timeout=r.timeout_hours * 3600,
+        timeout=int(r.timeout_hours * 3600),
         # max_delay is capped at 60s by Modal.
         retries=modal.Retries(max_retries=cfg.train.max_retries,
                               initial_delay=30.0, max_delay=60.0))

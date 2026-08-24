@@ -1,0 +1,37 @@
+# SPEED SUBSET arm: C1 -- n_generations 16 -> 8
+#
+# At the safe operating point (mini=4, s=0.5, t=2, C=12, k=2) we get 284 upd/h
+# against a 576 upd/h trainer-bound ceiling: train is 6.25s of a 12.66s update,
+# so 51% of every update is the trainer blocked on the queue.
+#
+# k = C/mini - 1, so the ONLY lever that raises concurrency at fixed k is mini.
+# Everything else (staleness, trigger, require_batches) raises k too, and k=5
+# diverged 2/3 (runs/T4-STUDY.md).
+#
+# 480 updates, because 240 is now known to be blind: both k=5 divergences began
+# after update 240, and over the first 240 those seeds sat inside the healthy
+# grad_norm band (0.383, 0.491 against a healthy 0.42-0.51).
+#
+# CONTROL: t2-long-s1 / t2-long-s2, same 480 updates, 284 upd/h, 0/2 diverged.
+#
+# THIS ARM: the largest untapped speed lever: halves BOTH generation and training
+# work per update, predicted ~450-570 upd/h, and touches k not at all.
+# The cost is a GRPO group of 8 instead of 16 -- a noisier advantage
+# baseline, and a real change to the recipe every prior result in this
+# project was measured under. Watch accuracy, not just speed.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+
+rollout:
+  n_generations: 8
+
+train:
+  updates: 480
+  save_freq: 120
+  seed: 2
+
+eval:
+  every_steps: 120

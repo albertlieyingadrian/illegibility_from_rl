@@ -1,0 +1,42 @@
+# RESUME TEST -- the highest-risk untested path in the stack.
+#
+# No run in this project has ever loaded a checkpoint and continued.
+# validate-lam1e4 has two RUN STARTs but zero "Setting global step to" lines:
+# it restarted before any checkpoint existed, so it began from scratch. Every
+# multi-day run depends entirely on a code path with zero evidence behind it.
+#
+# HOW THIS FORCES THE PRODUCTION PATH. Modal's timeout is capped at 24h and
+# retries fire on timeout with a fresh clock (verified). timeout_hours 0.2 =
+# 12 minutes reproduces exactly that -- timeout, retry, resume from the last
+# checkpoint -- in minutes rather than a day.
+#
+# WHAT TO CHECK IN THE LOG
+#   1. >1 "===== RUN START"
+#   2. "Setting global step to N" with N > 1 after the second start
+#   3. the digest resumes near the last checkpoint, not at step 1
+#   4. no entropy / grad_norm discontinuity across the seam
+#
+# save_contents INCLUDES optimizer here, unlike base.yaml. Without it a resume
+# restarts Adam from zero; the point of this test is the path we would actually
+# use for a 10k-update run.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+
+resources:
+  timeout_hours: 0.2
+
+train:
+  updates: 200
+  save_freq: 20
+  save_contents:
+    - model
+    - optimizer
+    - extra
+  max_retries: 3
+  resume: auto
+
+eval:
+  enabled: false
