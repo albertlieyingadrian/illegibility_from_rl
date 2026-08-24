@@ -1,0 +1,45 @@
+# T4 STUDY arm: s=0.5 t=2 (C=12, k=2) -- HORIZON CONTROL
+#
+# Does staleness_threshold 0.5 + trigger_parameter_sync_step 4 hold up?
+# That is C = 4 x 1 x 1.5 x 4 = 24 and k = C/mini - 1 = 5, reached entirely
+# through sync frequency, leaving staleness_threshold at its measured value.
+#
+# WHY t=4 IS THE CANDIDATE. Per optimizer update, measured:
+#     t=1 C=6    gen_wait 20.28s  train 8.20s  total 29.46s  122 upd/h
+#     t=2 C=12   gen_wait  6.65s  train 8.54s  total 15.71s  229 upd/h
+#     t=4 C=24   gen_wait  1.93s  train 8.61s  total 10.84s  332 upd/h
+# Training cost is flat; the entire gain is generator wait collapsing. With
+# zero wait the floor is ~8.6 s/update = 419 upd/h, so t=4 already captures
+# 79% of what the 2 trainer GPUs can physically do. C=36 reaches only 340,
+# so there is ~2% left above this and verl's hardcoded cap of 96 is nowhere
+# near binding.
+#
+# WHY 480 UPDATES, NOT 240. The open question is the divergence RATE at k=5.
+# Observed onsets: update 139 at k=23 (4/4 runs), update 194 at k=8 (1/3).
+# Lower k should postpone rather than prevent, so 240 is too short to clear
+# k=5. At 10.8 s/update, 480 costs ~1.45h -- the horizon is nearly free here,
+# which is itself an argument for t=4.
+#
+# NO FP32 LOGITS. Measured a no-op last round: ppo_kl 0.00098/0.00103 with it
+# against 0.00101/0.00105 without, a 2.8% gap against a same-condition seed
+# spread of the same size. It only fixes the trainer head; vLLM still emits
+# bf16 logprobs, so the generator/trainer gap it was meant to close does not
+# close. bal-t4-fp32 stands as a 1-seed cross-check at 240 updates.
+#
+# THIS ARM: the horizon control, and the reason this study is 5 runs and not 3.
+# Without it, a t=4 divergence at update 300 cannot be attributed:
+# k=5 versus 'runs this long diverge anyway'. k<=2 is 0/7 clean but
+# every one of those was 240 updates.
+extends: ../../modal_infra/configs/base.yaml
+
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+
+train:
+  updates: 480
+  save_freq: 120
+  seed: 2
+
+eval:
+  every_steps: 120
