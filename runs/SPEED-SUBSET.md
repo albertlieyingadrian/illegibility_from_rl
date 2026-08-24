@@ -27,27 +27,56 @@ Predicted ~236 upd/h. Measured **145-191** -- worse than the control, not
 neutral. The `updates ~ batch^-0.35` extrapolation, which rested on a single
 mb=48 comparison at 50 updates, does not hold.
 
-And it **diverged 1 of 2** at k=2, which was supposed to be the safe zone.
+It also diverged 1 of 2, but see the retraction below: that is one run, and
+against mini=4's 0/4 at the same k it is Fisher p=0.33.
 
-## The reinterpretation: C may be the risk variable, not k
+## RETRACTED: "C is the risk variable, not k"
 
-mini8 is the only arm that decouples concurrency from off-policyness -- C=24
-at k=2 -- and it diverged. Restricting to 480-update runs (240 is known blind):
+That claim was circular and I withdraw it. The C=24 bucket POOLED the three
+t4 runs (k=5) with the two mini8 runs (k=2). t4's divergences are already
+explained by k=5, so putting them in a bucket labelled "C=24" made C look
+causal when it was k wearing a different label.
 
-| grouping | diverged | Fisher p |
+Stripped to k=2, the only fair mini=4 vs mini=8 comparison:
+
+| | diverged | |
 |---|---|---|
-| **C=24** (k=2 and k=5) vs **C=12** | **3/5** vs 0/4 | 0.167 |
-| **k=5** vs **k=2** | 2/3 vs 1/6 | 0.226 |
+| C=12, mini=4 (t2-long x2, ngen8 x2) | 0/4 | |
+| C=24, mini=8 (mini8 x2) | 1/2 | Fisher p = **0.33** |
 
-Neither is conclusive at this n. But C orders the data and k does not: at C=24,
-k=2 diverged 1/2 and k=5 diverged 2/3 -- indistinguishable -- while C=12 is
-0/4 at k=2.
+No evidence of any difference. One divergence out of two runs.
 
-A mechanism that would explain it: k counts sample age in UPDATES, but a
-larger mini-batch takes a larger, more confident step, so the same k is more
-policy drift. Under that reading the right invariant is total drift, roughly
-k x step-size, and mini=8 at k=2 is comparable to mini=4 at k=4-5. This is a
-hypothesis fitted to one decoupling arm; it needs its own test.
+**mini=8 does NOT increase staleness.** k = C/mini - 1, and raising mini
+raises C and the consumption rate together, so they cancel exactly: mini=4
+gives C=12 k=2, mini=8 gives C=24 k=2. Confirmed in the data -- mean ppo_kl
+over the first 100 updates is 0.00100 (mini8-s1), 0.00101 (mini8-s2),
+0.00101 (control).
+
+**And the batch machinery is correct.** Mean grad_norm orders exactly as
+variance reduction predicts: 32 completions/update -> 0.323, 0.399;
+64 -> 0.287, 0.270; 128 -> 0.197.
+
+Also retracted: "entropy collapse is the precursor". Min entropy over the
+first 300 updates is 0.071 / 0.158 / 0.183 for the diverged runs against
+0.123 / 0.127 / 0.165 / 0.190 / 0.202 / 0.209 / 0.214 for the clean ones --
+fully overlapping, with two clean runs below two diverged ones. It is a
+symptom, not a predictor.
+
+## What mini=8 actually costs: wall clock, not stability
+
+Hours to reach a given mean CoT length, which is the dependent variable:
+
+| run | <4000 | <3500 | <3000 |
+|---|---|---|---|
+| mini=4 t2-long-s1 | 0.38h @70 | 0.47h @92 | 0.56h @116 |
+| mini=4 t2-long-s2 | 0.55h @98 | 0.60h @110 | 0.72h @142 |
+| mini=8 mini8-s2 | 0.52h @**60** | 0.67h @86 | 1.45h @230 |
+
+mini=8 needs FEWER updates early (60 against 70 and 98 to reach 4000), which
+is the batch-quality benefit showing up as predicted. It still loses on wall
+clock, because each update consumes 8 prompts instead of 4 and generation is
+the bottleneck. The correct summary is that mini=8 is better per update and
+worse per hour -- not that it is unstable.
 
 ## dppo_tv: stable and fastest, but it costs accuracy
 
