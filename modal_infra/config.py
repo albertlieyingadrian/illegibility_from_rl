@@ -331,6 +331,19 @@ class TrainConfig(_Base):
     # the only record of what the model actually wrote; keep it on.
     dump_rollouts: bool = True
     resume: Literal["auto", "disable", "resume_path"] = "auto"
+    # How many of the NEWEST checkpoints keep their optimizer shards. A resume
+    # only ever loads the latest, so older optimizer state is dead weight the
+    # moment a newer checkpoint lands: 13.8GB of it per checkpoint for a 1.7B
+    # actor against 3.4GB for the weights. Keeping every checkpoint's WEIGHTS
+    # (the scientific record -- one eval point each) and only the newest few
+    # optimizers turns a 10k-update run at save_freq 120 from ~1.4TB to ~300GB,
+    # at a measured cost of ~0% (a volume delete is a metadata op, 1.5s for a
+    # 1.7GB shard, and it runs off the training path).
+    #
+    # Default 2, not 1, so there is always one older checkpoint you can roll
+    # BACK to with its optimizer intact -- the divergences in this project were
+    # only visible ~20 updates after they started. None disables pruning.
+    keep_optimizer_states: int | None = 2
     # Modal-level retries of the whole training function. Safe because
     # resume=auto picks up from the last checkpoint, so a retry costs at most
     # save_freq steps of work.

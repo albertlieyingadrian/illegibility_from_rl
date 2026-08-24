@@ -77,9 +77,48 @@ def eval_data_dir(dataset_meta: dict | None) -> str | None:
     return f"{paths.DATASETS}/{entry['dir']}" if entry.get("dir") else None
 
 
-def _committer(stop: threading.Event) -> None:
+def _prune_optimizer_states(cfg: RunConfig, run_name: str) -> None:
+    """Drop optimizer shards from all but the newest `keep_optimizer_states`
+    checkpoints.
+
+    Crash-safe by ordering: the newest checkpoints are never touched, so at
+    every instant a complete resumable checkpoint exists on the volume. The
+    worst a crash mid-prune can do is leave an OLDER checkpoint weights-only,
+    which is what base.yaml ships today anyway.
+    """
+    keep = cfg.train.keep_optimizer_states
+    if not keep or "optimizer" not in cfg.train.save_contents:
+        return
+    steps = sorted(_saved_steps(run_name))
+    if len(steps) <= keep:
+        return
+    freed, hit = 0, []
+    for step in steps[:-keep]:
+        actor = paths.checkpoint_dir(run_name, step)
+        try:
+            names = os.listdir(actor)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith("optim_"):
+                continue
+            path = os.path.join(actor, name)
+            try:
+                freed += os.path.getsize(path)
+                os.remove(path)
+            except OSError as e:
+                log(f"[prune] {path}: {e}")
+        if freed and step not in hit:
+            hit.append(step)
+    if freed:
+        log(f"[prune] freed {freed / 1e9:.1f} GB from checkpoint(s) {hit}; "
+            f"newest {keep} ({steps[-keep:]}) still resumable")
+
+
+def _committer(cfg: RunConfig, run_name: str, stop: threading.Event) -> None:
     while not stop.wait(COMMIT_EVERY_S):
         try:
+            _prune_optimizer_states(cfg, run_name)
             checkpoints.commit()
         except Exception as e:      # never take the run down over a commit
             log(f"[commit] failed: {e}")
@@ -327,7 +366,8 @@ def _run(cfg: RunConfig, run_name: str, data_dir: str,
     eval_seen: set[int] = _saved_steps(run_name)
     eval_dir = eval_data_dir(dataset_meta) if cfg.eval.enabled else None
 
-    threads = [threading.Thread(target=_committer, args=(stop,), daemon=True)]
+    threads = [threading.Thread(target=_committer,
+                                args=(cfg, run_name, stop), daemon=True)]
     if cfg.train.dump_rollouts:
         threads.append(threading.Thread(
             target=_digest_watcher,

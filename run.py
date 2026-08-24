@@ -156,6 +156,18 @@ def cmd_infer(args: argparse.Namespace) -> None:
                 print(o["text"])
 
 
+def cmd_clean(args: argparse.Namespace) -> None:
+    """Reclaim optimizer state once a run is over.
+
+    The in-run janitor keeps `train.keep_optimizer_states` of them so the run
+    can resume or roll back. Once it is finished none of that is needed, and
+    it is 13.8GB per checkpoint for a 1.7B actor. Weights are never touched --
+    they are the record every eval and legibility pass reads.
+    """
+    from modal_infra import launch
+    launch.clean_optimizer_states(args.run, keep=args.keep, dry_run=args.dry_run)
+
+
 def cmd_list(args: argparse.Namespace) -> None:
     from modal_infra import runs
 
@@ -207,6 +219,13 @@ def main() -> None:
 
     p = sub.add_parser("list", help="runs on the volume")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("clean", help="delete optimizer shards from a finished run")
+    p.add_argument("run")
+    p.add_argument("--keep", type=int, default=0,
+                   help="keep optimizer state on the N newest checkpoints (0 = none)")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_clean)
 
     p = sub.add_parser("logs", help="print or follow a run's training log")
     p.add_argument("run")

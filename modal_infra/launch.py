@@ -203,3 +203,48 @@ def train_many(cfgs: list[RunConfig], root: Path, detach: bool = True) -> None:
 
 def train(cfg: RunConfig, root: Path, detach: bool = True) -> None:
     train_many([cfg], root=root, detach=detach)
+
+
+def clean_optimizer_states(run: str, keep: int = 0, dry_run: bool = False) -> None:
+    """Delete `optim_*` shards from a finished run's checkpoints on the volume.
+
+    Weights and extra_state are left alone: they are what every eval, merge and
+    legibility pass reads. Only the optimizer moments go, and they are useless
+    once the run will not be resumed.
+    """
+    import modal
+
+    from . import paths
+
+    vol = modal.Volume.from_name(VOLUME_NAME)
+    prefix = f"runs/{run}"
+    steps = set()
+    for e in vol.listdir(prefix, recursive=False):
+        name = e.path.rsplit("/", 1)[-1]
+        if name.startswith("global_step_") and name[12:].isdigit():
+            steps.add(int(name[12:]))
+    if not steps:
+        print(f"{run}: no checkpoints on the volume")
+        return
+    doomed = sorted(steps)[:-keep] if keep else sorted(steps)
+    freed, n = 0, 0
+    for step in doomed:
+        d = f"{prefix}/global_step_{step}/actor"
+        try:
+            entries = list(vol.listdir(d, recursive=False))
+        except Exception:
+            continue
+        for e in entries:
+            fname = e.path.rsplit("/", 1)[-1]
+            if not fname.startswith("optim_"):
+                continue
+            freed += getattr(e, "size", 0) or 0
+            n += 1
+            if dry_run:
+                print(f"  would delete {e.path}")
+            else:
+                vol.remove_file(e.path)
+    verb = "would free" if dry_run else "freed"
+    print(f"{run}: {verb} {n} optimizer shard(s), {freed / 1e9:.1f} GB "
+          f"(kept the newest {keep})" if keep else
+          f"{run}: {verb} {n} optimizer shard(s), {freed / 1e9:.1f} GB")

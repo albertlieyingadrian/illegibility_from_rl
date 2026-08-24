@@ -392,3 +392,82 @@ def test_kl_alarm_would_have_caught_both_observed_divergences():
     for step, kl in ((133, 0.0361), (192, 0.0354)):
         st = {}
         assert train._kl_alarm(_kl_line(step, kl), st) is not None
+
+
+# --- optimizer-state janitor -------------------------------------------------
+
+def _mk_ckpt_with_optim(root, run, step, optim=True):
+    d = root / run / f"global_step_{step}" / "actor"
+    d.mkdir(parents=True, exist_ok=True)
+    for r in (0, 1):
+        (d / f"model_world_size_2_rank_{r}.pt").write_bytes(b"m" * 100)
+        (d / f"extra_state_world_size_2_rank_{r}.pt").write_bytes(b"e" * 10)
+        if optim:
+            (d / f"optim_world_size_2_rank_{r}.pt").write_bytes(b"o" * 1000)
+    return d
+
+
+def _optim_steps(root, run):
+    out = []
+    for p in sorted((root / run).glob("global_step_*/actor")):
+        if any(f.name.startswith("optim_") for f in p.iterdir()):
+            out.append(int(p.parent.name.rsplit("_", 1)[1]))
+    return sorted(out)
+
+
+def _cfg_prune(keep, save_optim=True):
+    from modal_infra import config
+    contents = "[model,optimizer,extra]" if save_optim else "[model,extra]"
+    over = {"train.save_contents": contents}
+    if keep is None:
+        over["train.keep_optimizer_states"] = "null"
+    else:
+        over["train.keep_optimizer_states"] = str(keep)
+    return config.load(ROOT / "modal_infra/configs/base.yaml", over)
+
+
+def test_prune_keeps_the_newest_n_optimizers(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train, "log", lambda *a: None)
+    for s in (100, 200, 300, 400):
+        _mk_ckpt_with_optim(tmp_path, "r", s)
+    train._prune_optimizer_states(_cfg_prune(2), "r")
+    # Weights survive everywhere; optimizer only on the newest two.
+    assert _optim_steps(tmp_path, "r") == [300, 400]
+    for s in (100, 200, 300, 400):
+        d = tmp_path / "r" / f"global_step_{s}" / "actor"
+        assert (d / "model_world_size_2_rank_0.pt").exists(), f"weights deleted at {s}"
+        assert (d / "extra_state_world_size_2_rank_0.pt").exists()
+
+
+def test_prune_is_a_noop_when_optimizer_is_not_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train, "log", lambda *a: None)
+    for s in (100, 200, 300):
+        _mk_ckpt_with_optim(tmp_path, "r", s)
+    train._prune_optimizer_states(_cfg_prune(1, save_optim=False), "r")
+    assert _optim_steps(tmp_path, "r") == [100, 200, 300]
+
+
+def test_prune_disabled_by_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train, "log", lambda *a: None)
+    for s in (100, 200, 300):
+        _mk_ckpt_with_optim(tmp_path, "r", s)
+    train._prune_optimizer_states(_cfg_prune(None), "r")
+    assert _optim_steps(tmp_path, "r") == [100, 200, 300]
+
+
+def test_prune_never_leaves_zero_resumable_checkpoints(tmp_path, monkeypatch):
+    """The safety property: however few checkpoints exist, the newest keeps
+    its optimizer, so a crash mid-prune never costs the resume."""
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train, "log", lambda *a: None)
+    for n in (1, 2, 3, 5):
+        run = f"r{n}"
+        for i in range(n):
+            _mk_ckpt_with_optim(tmp_path, run, (i + 1) * 100)
+        train._prune_optimizer_states(_cfg_prune(2), run)
+        kept = _optim_steps(tmp_path, run)
+        assert kept, f"{run}: pruned every optimizer, run is unresumable"
+        assert max(kept) == n * 100, f"{run}: newest checkpoint lost its optimizer"
