@@ -150,7 +150,10 @@ def _sized(fn, cfg: RunConfig):
                               initial_delay=30.0, max_delay=60.0))
 
 
-def train_many(cfgs: list[RunConfig], root: Path, detach: bool = True) -> None:
+def train_many(cfgs: list[RunConfig], root: Path,
+               detach: bool = True) -> list[tuple[str, str]]:
+    """Returns [(run_name, function_call_id)] so a caller can bound
+    concurrency; empty when attached, which spawns nothing."""
     import modal
 
     names = [c.name for c in cfgs]
@@ -188,8 +191,9 @@ def train_many(cfgs: list[RunConfig], root: Path, detach: bool = True) -> None:
                 cfg_json=cfg.model_dump(by_alias=True, mode="json"),
                 data_dir=ds["train"][0],
                 dataset_meta={k: v[1] for k, v in ds.items()})
-        return
+        return []
 
+    launched: list[tuple[str, str]] = []
     for cfg, ds in zip(cfgs, datasets):
         call = _sized(fn, cfg).spawn(
             cfg_json=cfg.model_dump(by_alias=True, mode="json"),
@@ -198,11 +202,14 @@ def train_many(cfgs: list[RunConfig], root: Path, detach: bool = True) -> None:
         )
         print(f"[launch] {cfg.name}: {call.object_id}  "
               f"({cfg.resources.gpu_spec}, {cfg.train.updates} updates)")
+        launched.append((cfg.name, call.object_id))
     print(f"\n{len(cfgs)} run(s) launched. Logs: modal app logs {APP_NAME}")
+    return launched
 
 
-def train(cfg: RunConfig, root: Path, detach: bool = True) -> None:
-    train_many([cfg], root=root, detach=detach)
+def train(cfg: RunConfig, root: Path,
+          detach: bool = True) -> list[tuple[str, str]]:
+    return train_many([cfg], root=root, detach=detach)
 
 
 def clean_optimizer_states(run: str, keep: int = 0, dry_run: bool = False) -> None:
