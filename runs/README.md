@@ -20,7 +20,7 @@ For more than one arm, copy `TEMPLATE-sweep.py`:
     mkdir runs/my-sweep && cp runs/TEMPLATE-sweep.py runs/my-sweep/sweep.py
     $EDITOR runs/my-sweep/sweep.py          # edit HEADER and SWEEP_AXES
     python runs/my-sweep/sweep.py --dry-run
-    python runs/my-sweep/sweep.py --max-parallel 6
+    python runs/my-sweep/sweep.py
 
 Every combination gets its own `runs/my-sweep/<arm>/config.yaml`, which
 `run.py train` can be pointed at later to reproduce that exact arm. An axis is a
@@ -32,17 +32,11 @@ is four coupled keys, and a cartesian product over them independently would be
 it builds configs in memory: the only record of an arm is the copy the run itself
 writes to the volume, and it cannot couple keys.
 
-`--max-parallel N` holds at most N arms in flight and submits the rest as slots
-free up. Two reasons to use it: GPU cost (each arm is a whole 8-GPU container),
-and measurement contamination -- twelve concurrent arms once made the wall-clock
-spread WITHIN a condition (295/287/154 upd/h) exceed the spread between
-conditions.
-
-The catch: our launches are detached Modal calls that return immediately, so
-bounding needs polling, and that keeps the sweep process alive for the whole
-run. Kill it and the unlaunched arms never go. Default 0 submits everything and
-exits, which is the robust mode -- prefer it unless you are measuring speed or
-short of GPUs, and use tmux/nohup if you do bound it.
+Every arm is submitted at once; `train_many` prepares and uploads the datasets
+once for the whole set first. One caveat on READING a wide sweep: twelve
+concurrent arms once made the wall-clock spread within a condition
+(295/287/154 upd/h) exceed the spread between conditions. Harmless for
+stability and accuracy questions, but do not read throughput off one.
 
 ## Findings
 

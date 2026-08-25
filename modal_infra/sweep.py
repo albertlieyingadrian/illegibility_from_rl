@@ -29,7 +29,6 @@ import argparse
 import io
 import itertools
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +38,11 @@ from .config import RunConfig, load
 
 Axis = list[dict[str, Any]]
 
-# One arm is one 8-GPU container. Concurrency is not free even when it fits:
-# twelve simultaneous runs contaminated the wall-clock numbers in the fix study
-# badly enough that the spread WITHIN a condition (295/287/154 upd/h) exceeded
-# the spread between conditions. Anything measuring speed wants --max-parallel.
+# Arms are all submitted at once. That is fine for GPUs, but twelve simultaneous
+# runs once contaminated the wall-clock numbers badly enough that the spread
+# WITHIN a condition (295/287/154 upd/h) exceeded the spread between conditions,
+# so preflight warns above this many. It is a warning about how to READ a wide
+# sweep, not a reason to serialise one.
 CONTENDED_ARMS = 6
 
 
@@ -186,67 +186,36 @@ def write_arms(sweep_dir: Path, base_config: Path, axes: list[Axis],
     return paths
 
 
-def preflight(paths: list[Path], max_parallel: int) -> list[RunConfig]:
+def preflight(paths: list[Path]) -> list[RunConfig]:
+    """Every arm is submitted at once, so peak is the whole sweep."""
     cfgs = [load(p) for p in paths]
-    concurrent = min(max_parallel, len(cfgs)) if max_parallel else len(cfgs)
-    gpus = sum(c.resources.total_gpus for c in cfgs[:concurrent])
-    evals = sum((c.train.updates // c.eval.every_steps) if c.eval.enabled and c.eval.every_steps
-                else 0 for c in cfgs[:concurrent])
-    print(f"\n{len(cfgs)} arm(s), {concurrent} at a time:")
-    print(f"  peak training GPUs   {gpus}  ({concurrent} x {cfgs[0].resources.total_gpus})")
+    gpus = sum(c.resources.total_gpus for c in cfgs)
+    evals = sum((c.train.updates // c.eval.every_steps)
+                if c.eval.enabled and c.eval.every_steps else 0 for c in cfgs)
+    print(f"\n{len(cfgs)} arm(s), all launched at once:")
+    print(f"  peak training GPUs   {gpus}  ({len(cfgs)} x {cfgs[0].resources.total_gpus})")
     print(f"  eval GPUs, fanning out as checkpoints land, up to {evals} more")
     longest = max(c.train.updates for c in cfgs)
     print(f"  longest arm {longest} updates; at ~284 upd/h that is ~{longest / 284:.1f}h "
           f"({'fits' if longest / 284 < 24 else 'EXCEEDS'} Modal's 24h timeout)")
-    if concurrent > CONTENDED_ARMS:
+    if len(cfgs) > CONTENDED_ARMS:
         print(f"  NOTE: >{CONTENDED_ARMS} concurrent arms contaminated wall-clock "
-              f"measurements before (spread within a condition exceeded the spread "
-              f"between conditions). Fine for stability questions, not for speed ones.")
+              f"measurements before -- the spread within a condition exceeded the "
+              f"spread between conditions. Harmless for stability or accuracy "
+              f"questions; do not read throughput off a sweep this wide.")
     return cfgs
 
 
-POLL_S = 60
+def launch(paths: list[Path], root: Path) -> None:
+    """Submit every arm at once.
 
-
-def _still_running(name: str, fc: Any) -> bool:
-    """True only while the call has not reached a terminal state.
-
-    ONLY a timeout means "not finished". A finished-with-error call re-raises
-    the remote exception from get(), and an earlier version treated any
-    exception as still-in-flight -- so the first arm to crash would have wedged
-    the sweep forever, holding a slot that never frees. A failed arm is
-    finished; the sweep should report it and move on.
+    train_many prepares and uploads the datasets ONCE for the whole set before
+    spawning anything, so this is both simpler and cheaper than launching arms
+    one at a time.
     """
-    try:
-        fc.get(timeout=0)
-        print(f"[sweep] {name} finished")
-    except TimeoutError:
-        return True
-    except Exception as e:
-        print(f"[sweep] {name} finished with {type(e).__name__}: {str(e)[:120]}")
-    return False
-
-
-def launch(paths: list[Path], root: Path, max_parallel: int = 0, delay: int = 0) -> None:
-    """Submit arms, holding at most `max_parallel` in flight.
-
-    Bounding needs polling because our launches are detached Modal calls that
-    return immediately -- there is no local process per run to block on.
-    """
-    import modal
-
     from . import launch as launcher
 
-    inflight: list[tuple[str, Any]] = []
-    for i, p in enumerate(paths):
-        while max_parallel and len(inflight) >= max_parallel:
-            inflight = [x for x in inflight if _still_running(*x)]
-            if len(inflight) >= max_parallel:
-                time.sleep(POLL_S)
-        if delay and i:
-            time.sleep(delay)
-        for name, cid in launcher.train(load(p), root=root):
-            inflight.append((name, modal.FunctionCall.from_id(cid)))
+    launcher.train_many([load(p) for p in paths], root=root)
 
 
 def main(sweep_dir: Path, base_config: Path, axes: list[Axis],
@@ -254,24 +223,15 @@ def main(sweep_dir: Path, base_config: Path, axes: list[Axis],
     ap = argparse.ArgumentParser(description=f"sweep: {sweep_dir.name}")
     ap.add_argument("--dry-run", action="store_true",
                     help="write the arm configs and print the plan, launch nothing")
-    ap.add_argument("--max-parallel", type=int, default=0,
-                    help="hold at most N arms in flight, submitting the rest as "
-                         "slots free (0 = submit everything at once). NOTE this "
-                         "keeps THIS process alive for the whole sweep, polling "
-                         "every 60s -- kill it and the unlaunched arms never go. "
-                         "0 submits and exits, which is the robust mode.")
-    ap.add_argument("--delay", type=int, default=0,
-                    help="stagger submissions by N seconds; the dataset upload is "
-                         "the only serial local cost, so 0 is usually right")
     a = ap.parse_args()
 
     paths = write_arms(sweep_dir, base_config, axes, header, standalone)
     print(f"sweep '{sweep_dir.name}': {len(paths)} arm(s)")
     for p in paths:
         print(f"  {p.parent.name}")
-    cfgs = preflight(paths, a.max_parallel)
+    preflight(paths)
     if a.dry_run:
         print("\n(dry run: configs written, nothing launched)")
         print(f"launch later with: python {sweep_dir}/sweep.py")
         return
-    launch(paths, root=root, max_parallel=a.max_parallel, delay=a.delay)
+    launch(paths, root=root)
