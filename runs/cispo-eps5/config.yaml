@@ -35,5 +35,10 @@ actor:
   clip_ratio_low: 1.0
   clip_ratio_high: 4.0
 
+async:
+  # Pinned. base.yaml moved to 2 on 2026-08-25; this run predates that and
+  # its recorded result is only reproducible at 1.
+  trigger_parameter_sync_step: 1
+
 train:
   updates: 800

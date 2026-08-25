@@ -36,6 +36,9 @@
 extends: ../../modal_infra/configs/base.yaml
 
 async:
+  # Pinned. base.yaml moved to 2 on 2026-08-25; this run predates that and
+  # its recorded result is only reproducible at 1.
+  trigger_parameter_sync_step: 1
   staleness_threshold: 23.0
 
 verl_overrides:

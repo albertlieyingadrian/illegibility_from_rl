@@ -185,25 +185,36 @@ class RewardConfig(_Base):
 class AsyncConfig(_Base):
     """Generator/trainer pipelining.
 
-    THESE SET ROLLOUT CONCURRENCY, and the default starves the generators.
-    verl (fully_async_rollouter.py:531-542):
+    THESE SET ROLLOUT CONCURRENCY (fully_async_rollouter.py:531-542):
 
         required_samples       = ppo_mini_batch_size * require_batches
         max_required_samples   = required_samples * (staleness_threshold + 1)
                                                   * trigger_parameter_sync_step
         max_concurrent_samples = min(n_vllm_replicas * 16, max_required_samples)
 
-    At base that is 4 * 1.5 * 1 = 6 concurrent prompts, against the 6 * 16 = 96
-    verl considers the servers capable of -- one sixteenth. Measured
-    consequence: trainer idle_ratio 0.687, i.e. it spends 69% of every step
-    waiting on samples, with the message queue at zero depth throughout.
+    and since the trainer consumes ppo_mini_batch_size prompts per update, they
+    also set max sample age: k = C / ppo_mini_batch_size - 1.
 
-    Raising ppo_mini_batch_size 4 -> 48 lifted concurrency to 72 and nearly
-    doubled throughput (1300 -> 2533 tok/s; generation 5.95 -> 2.13 s/prompt).
-    Weight sync is NOT the bottleneck -- it costs 0.9s either way, 2.5% of a
-    step. Any of the four knobs above lifts the cap; they differ only in what
-    else they change (batch size and clip regime, updates per collection, or
-    off-policyness).
+    Settled at C=12, k=2. Per optimizer update, measured:
+
+        t=1  C=6   gen_wait 20.28s  train 8.20s  total 29.46s  122 upd/h
+        t=2  C=12  gen_wait  6.65s  train 8.54s  total 15.71s  284 upd/h
+        t=4  C=24  gen_wait  1.93s  train 8.61s  total 10.84s  332 upd/h  <- DIVERGES
+
+    Training cost is flat; the whole gain is generator wait collapsing. But t=4
+    is k=5 and diverged 2 of 3 seeds, at updates 284 and 372. Divergence by k:
+    k<=2 is 1/14, k=5 is 2/3, k=23 is 4/4.
+
+    `trigger_parameter_sync_step` is COLLECTIONS PER SYNC -- higher means
+    syncing LESS often, and at fixed k that is worth 1.34x, because verl aborts
+    in-flight requests on sync, wipes the prefix cache, re-prefills
+    prompt+partial, and sleeps 1s per interrupted request.
+
+    Raising `ppo_mini_batch_size` is the only lever that raises C at FIXED k
+    (they cancel), but it costs updates/hour proportionally and buys nothing in
+    gradient noise beyond the completion count -- see runs/BATCH-SHAPE.md, where
+    64 completions gave grad_norm 0.278 as 4x16 and 0.292 as 8x8, while 128 gave
+    0.197 (1/sqrt(N) in completions, independent of the split across problems).
     """
 
     staleness_threshold: float = 0.5

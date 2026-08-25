@@ -15,6 +15,9 @@ actor:
   ppo_mini_batch_size: 48
 
 async:
+  # Pinned. base.yaml moved to 2 on 2026-08-25; this run predates that and
+  # its recorded result is only reproducible at 1.
+  trigger_parameter_sync_step: 1
   staleness_threshold: 1.0
 
 train:

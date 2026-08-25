@@ -62,9 +62,31 @@ reward:
       coeff: 2.0e-3
   num_workers: 8
 
+# Rollout concurrency, C = ppo_mini_batch_size * require_batches
+# * (staleness+1) * trigger_parameter_sync_step, capped at a hardcoded
+# n_replicas*16 = 96. The trainer consumes ppo_mini_batch_size prompts per
+# update, so max sample age in updates is k = C/mini - 1.
+#
+# Settled at C=12, k=2 (runs/SWEEP-async.md, T4-STUDY.md, SPEED-SUBSET.md,
+# BATCH-SHAPE.md): 280-284 upd/h against 122 at the old trigger=1, and the best
+# held-out accuracy of anything measured (0.706/0.734 at 480 updates).
+#
+# trigger_parameter_sync_step is COLLECTIONS PER SYNC, so higher means syncing
+# LESS often. It is the cheap way to buy concurrency: at fixed k, syncing half
+# as often was worth 1.34x, because verl aborts in-flight requests on sync,
+# wipes the prefix cache and re-prefills prompt+partial, plus a hardcoded 1s
+# sleep per interrupted request.
+#
+# DO NOT RAISE IT TO 4. That is C=24, k=5, and it diverged 2 of 3 seeds, at
+# updates 284 and 372 -- after the point a 240-update run would have stopped
+# looking. Divergence by k: k<=2 is 1/14, k=5 is 2/3, k=23 is 4/4. cispo has no
+# trust region (the importance weight is clamped into [1-low, 1+high] and never
+# zeroed), so once the ratio starts growing nothing restores it. Watch
+# actor/ppo_kl -- PPO_KL_ALARM in train.py warns above 0.01, though at k=5 it
+# led grad_norm by only 4-8 updates.
 async:
   staleness_threshold: 0.5
-  trigger_parameter_sync_step: 1
+  trigger_parameter_sync_step: 2
   partial_rollout: true
   require_batches: 1
 
@@ -85,14 +107,40 @@ train:
   # Optimizer updates (what verl prints as `step:` and what the RUNBOOK quotes).
   updates: 1600
   save_freq: 200
+  # Optimizer state is now INCLUDED. Weights-only was fine for a run that never
+  # restarts, but Modal caps function timeout at 24h and preempts all GPU
+  # functions by default with no opt-out, so anything long enough to matter WILL
+  # restart -- and a resume without optimizer state silently zeroes Adam's
+  # moments, injecting a ~1000-step warmup transient every time.
+  #
+  # Verified end to end by kill-and-relaunch: "Setting global step to 41" after a
+  # checkpoint at param version 20 with trigger 2, with model + optimizer +
+  # lr_scheduler + rng restored on both ranks and no discontinuity across the
+  # seam (grad_norm 0.157/0.171/0.185 -> 0.163/0.232/0.217).
+  #
+  # Measured 13.8GB per checkpoint against 3.4GB of weights; the write costs
+  # ~34s against 6.8s, i.e. +1.8% wall clock at save_freq 120.
   save_contents:
     - model
+    - optimizer
     - extra
+  # Keep optimizer shards on the newest 2 checkpoints only -- every older one is
+  # dead weight the moment a newer lands. 1428GB -> 314GB over a 10k-update run
+  # at save_freq 120, at ~0% cost (a volume delete is a metadata op, 1.5s for a
+  # 1.7GB shard, run off the training path). 2 rather than 1 so there is always
+  # an older checkpoint to roll BACK to: divergences here only became visible
+  # ~20 updates after they started.
+  keep_optimizer_states: 2
   dump_rollouts: true
   resume: auto
   # Retries of the whole function; resume=auto means a retry costs at most
-  # save_freq steps. Covers the vLLM startup port race and preemption.
-  max_retries: 3
+  # save_freq updates. Covers the vLLM startup port race, the 24h timeout, and
+  # preemption. Retries DO fire on a timeout, each with a fresh clock (verified).
+  # 10 rather than 3 because a 10k-update run is ~35h, i.e. at least two
+  # containers, with preemptions stacking on top. Safe to set high: each retry
+  # resumes from the last checkpoint, so retries make progress rather than
+  # repeating work.
+  max_retries: 10
 
 eval:
   enabled: true

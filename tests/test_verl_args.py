@@ -43,7 +43,7 @@ def test_base_config_matches_golden():
 
 
 def test_recipe_invariants():
-    """The four settings that are load-bearing and easy to break silently."""
+    """The settings that are load-bearing and easy to break silently."""
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml")
     kv = _keyed(verl_args.build(cfg, "RUN", "/DATA"))
     # Dr. GRPO: dividing by the group std cancels the length coefficient
@@ -53,10 +53,17 @@ def test_recipe_invariants():
     assert kv["actor_rollout_ref.actor.clip_ratio_high"] == "0.28"
     assert kv["actor_rollout_ref.actor.ppo_mini_batch_size"] == "4"
     assert kv["actor_rollout_ref.actor.policy_loss.loss_mode"] == "cispo"
-    # Weights only: model+optimizer at save_freq 25 is ~1.2TB per run.
-    assert kv["actor_rollout_ref.actor.checkpoint.save_contents"] == "[model,extra]"
+    # Optimizer state is required: Modal caps timeout at 24h and preempts all
+    # GPU functions, so a long run restarts, and a resume without it zeroes
+    # Adam's moments. train.keep_optimizer_states bounds the disk cost.
+    assert kv["actor_rollout_ref.actor.checkpoint.save_contents"] == "[model,optimizer,extra]"
     assert (kv["actor_rollout_ref.actor.checkpoint.load_contents"]
             == kv["actor_rollout_ref.actor.checkpoint.save_contents"])
+    # The async operating point. C = mini * rb * (staleness+1) * trigger = 12,
+    # so k = C/mini - 1 = 2. k=5 diverged 2 of 3 seeds; do not raise trigger.
+    assert kv["async_training.staleness_threshold"] == "0.5"
+    assert kv["async_training.trigger_parameter_sync_step"] == "2"
+    assert kv["async_training.require_batches"] == "1"
     # In-loop validation must stay off; eval runs in its own container.
     assert kv["trainer.test_freq"] == "-1"
     assert kv["trainer.val_before_train"] == "False"

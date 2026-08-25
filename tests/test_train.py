@@ -147,8 +147,11 @@ def test_eval_sweep_respects_the_cadence(tmp_path, monkeypatch):
                         staticmethod(lambda *a, **k: FakeFn()))
     monkeypatch.setattr(train, "log", lambda m: None)
 
+    # trigger pinned so param versions == updates; this test is about the
+    # cadence gate, not about base.yaml's operating point.
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
-                      {"eval.every_steps": "400"})
+                      {"eval.every_steps": "400",
+                       "async.trigger_parameter_sync_step": "1"})
     for s in (200, 400, 600, 800):
         _mk_ckpt(tmp_path, "r", s)
     train._eval_sweep(cfg, "r", "/data", set())
@@ -329,8 +332,12 @@ def test_eval_cadence_counts_updates_not_checkpoints(tmp_path, monkeypatch):
                         staticmethod(lambda *a, **k: FakeFn()))
     monkeypatch.setattr(train, "log", logged.append)
 
+    # trigger pinned to 1 so updates_per_version is exactly require_batches,
+    # which is the conversion under test here.
     cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
-                      {"async.require_batches": "4", "train.updates": "800",
+                      {"async.require_batches": "4",
+                       "async.trigger_parameter_sync_step": "1",
+                       "train.updates": "800",
                        "train.save_freq": "100", "eval.every_steps": "200"})
     # Versions 25 and 50 are updates 100 and 200; only the latter is on cadence.
     for v in (25, 50):
