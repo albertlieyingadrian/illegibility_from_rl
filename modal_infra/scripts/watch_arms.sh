@@ -72,12 +72,22 @@ while true; do
     # one 5-token completion outweighs a 6000-token one per token by 1200x --
     # and with a length penalty short responses have positive advantage, so it
     # is self-reinforcing. len_min is the leading indicator.
-    lmin=$(echo "$L" | grep -oE "response_length/min:[0-9.e+-]+" | tail -10 | cut -d: -f2 \
-           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.0f}' if v else 99999)")
+    # len_min ONLY applies under seq-agg, where the 1/T weighting exists. Under
+    # token-mean a 5-token completion is 5 tokens out of ~366,000 and is
+    # entirely normal: response_length/min went below 30 thirty-eight times in
+    # lam1e4-s2, which was healthy for 3,500+ updates. Gating this wrong turned
+    # the watcher into a false-alarm generator across five healthy arms, which
+    # is its own failure -- a monitor that cries wolf gets ignored.
     lmean=$(echo "$L" | grep -oE "response_length/mean:[0-9.e+-]+" | tail -5 | cut -d: -f2 \
            | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{sum(v)/len(v):.0f}' if v else 99999)")
-    python3 -c "import sys;sys.exit(0 if ($lmin < 30 or $lmean < 400) else 1)" 2>/dev/null && [ -z "${SEEN[$a.len]}" ] && \
-      { echo "[LEN-COLLAPSE] $a response_length min=$lmin mean=$lmean at upd=$upd -- seqagg-s1 went from here to a dead 10-token policy in 10 updates"; SEEN[$a.len]=1; }
+    trip="$lmean < 400"
+    if echo "$L" | grep -q "loss_agg_mode=seq-mean-token-mean"; then
+      lmin=$(echo "$L" | grep -oE "response_length/min:[0-9.e+-]+" | tail -10 | cut -d: -f2 \
+             | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.0f}' if v else 99999)")
+      trip="$trip or $lmin < 30"
+    fi
+    python3 -c "import sys;sys.exit(0 if ($trip) else 1)" 2>/dev/null && [ -z "${SEEN[$a.len]}" ] && \
+      { echo "[LEN-COLLAPSE] $a response_length mean=$lmean at upd=$upd (healthy is 2000-6500; seqagg-s1 died at 12)"; SEEN[$a.len]=1; }
 
     # No forward progress. Two polls (~20min) to ride out a container restart,
     # whose vLLM boot alone is ~8min.
