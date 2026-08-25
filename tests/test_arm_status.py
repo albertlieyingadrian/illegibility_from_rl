@@ -99,6 +99,15 @@ def test_a_dead_arm_does_not_look_calm(stat):
     assert s["grad_max_at"] == pytest.approx(940, abs=20)
 
 
+def test_degradation_reports_the_score_at_the_trip_not_now(stat):
+    """These excursions partially recover, so quoting the CURRENT score made the
+    message contradict its own threshold: mini8x8-s1 tripped at 0.03 and read
+    0.38 by the next poll."""
+    s = stat("lam1e4-s1")
+    assert s["degraded_score"] < 0.35 * s["degraded_peak"]
+    assert s["degraded_peak"] > s["degraded_score"]
+
+
 def test_empty_log_does_not_look_healthy():
     assert arm_status.status("") == {
         "alarm": 0, "fatal": "", "done": 0, "seqagg": 0, "capped": 0, "upd": 0}

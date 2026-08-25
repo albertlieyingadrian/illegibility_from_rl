@@ -16,6 +16,8 @@ cd /root/illegibility_from_rl
 ARMS="${*:-lam1e4-s2 lam0-s1 lam0-s2 mini8x8-s1}"
 STATUS=modal_infra/scripts/arm_status.py
 declare -A SEEN LAST STALL FAIL
+SEEN_FILE="${WATCH_SEEN_FILE:-/tmp/watch_arms.seen}"
+[ -f "$SEEN_FILE" ] && while read -r k; do SEEN[$k]=1; done < "$SEEN_FILE"
 tick=0
 
 while true; do
@@ -48,7 +50,7 @@ while true; do
     alive=$((alive+1)); beat="$beat $a=$f_upd"
 
     fire () {   # fire <key> <message>
-      [ -z "${SEEN[$a.$1]}" ] && { echo "$2"; SEEN[$a.$1]=1; }
+      [ -z "${SEEN[$a.$1]}" ] && { echo "$2"; SEEN[$a.$1]=1; echo "$a.$1" >> "$SEEN_FILE"; }
     }
     gt () { python3 -c "import sys;sys.exit(0 if ${1:-0} $2 else 1)" 2>/dev/null; }
 
@@ -58,7 +60,7 @@ while true; do
     gt "$f_grad_max" "> 5.0" && \
       fire gn "[DIVERGING] $a grad_norm peaked at $f_grad_max around upd $f_grad_max_at (healthy tops out near 0.8)"
     [ -n "$f_degraded_at" ] && \
-      fire deg "[DEGRADED] $a score fell below 35% of its own best (${f_score} vs ${f_score_max}) from upd $f_degraded_at"
+      fire deg "[DEGRADED] $a score hit $f_degraded_score at upd $f_degraded_at, vs its own best $f_degraded_peak (now $f_score at upd $f_upd)"
     gt "$f_lmean" "< 400" && \
       fire len "[LEN-COLLAPSE] $a response_length mean=$f_lmean at upd=$f_upd (healthy 2000-6500; seqagg-s1 died at 12)"
     # 1/T per-token weighting makes ONE short completion dominate -- seq-agg only.
@@ -73,11 +75,15 @@ while true; do
       [ "${STALL[$a]}" -ge 2 ] && \
         fire stall "[STALLED] $a stuck at upd=$f_upd for ${STALL[$a]} polls"   # ~8min vLLM boot
     else
+      # Clear the persisted entry too, or a restart resurrects a stall that
+      # has already resolved.
       STALL[$a]=0; unset SEEN[$a.stall]
+      sed -i "/^${a}\.stall$/d" "$SEEN_FILE" 2>/dev/null
     fi
     LAST[$a]=$f_upd
     unset f_upd f_grad_max f_grad_max_at f_alarm f_fatal f_done f_degraded_at \
-          f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped
+          f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped \
+          f_degraded_score f_degraded_peak
   done
   [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
   [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"

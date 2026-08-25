@@ -100,7 +100,13 @@ def status(text: str) -> dict[str, object]:
             u, r = sc[i + 9][0], st.mean(window)
             run = max(run, r)
             if u > 500 and run > 0.1 and r < 0.35 * run:
-                out["degraded_at"] = u
+                # Report the score AT the trip, not the current one. These
+                # excursions partially recover -- mini8x8-s1 tripped at 0.03 and
+                # was back to 0.38 by the time the watcher next polled -- so
+                # quoting the current value made the message contradict its own
+                # threshold.
+                out["degraded_at"], out["degraded_score"] = u, round(r, 3)
+                out["degraded_peak"] = round(run, 3)
                 break
         out["score"] = st.mean(x for _, x in sc[-10:])
         out["score_max"] = run
