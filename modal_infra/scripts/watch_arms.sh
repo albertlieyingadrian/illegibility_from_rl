@@ -1,5 +1,8 @@
 #!/bin/bash
-# Persistent watch over running arms. Emits ONLY actionable events, so silence
+# Persistent watch over running arms. Reads the FULL log (--tail 0), not the
+# 60-line default: at ~284 upd/h a 60-line tail covers 1-2 minutes of a 10
+# minute poll, so an [alarm] line would scroll past unseen. log_text fetches
+# the whole log either way, so this costs nothing but local grep.
 # means healthy -- which is only true if every failure path emits. The previous
 # version had `[ -z "$L" ] && continue`, so a failed log fetch silently dropped
 # the arm from monitoring entirely; that is the same shape as the failure that
@@ -13,7 +16,7 @@ while true; do
   for a in $ARMS; do
     L=""
     for try in 1 2; do
-      L=$(python run.py logs "$a" 2>/dev/null); [ -n "$L" ] && break; sleep 20
+      L=$(python run.py logs "$a" --tail 0 2>/dev/null); [ -n "$L" ] && break; sleep 20
     done
 
     # A fetch failure is an EVENT, not a reason to skip the arm.
