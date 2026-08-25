@@ -16,6 +16,7 @@ failure mode this project has already hit.
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from dataclasses import asdict
@@ -150,6 +151,48 @@ def _sized(fn, cfg: RunConfig):
                               initial_delay=30.0, max_delay=60.0))
 
 
+CALLS_FILE = Path.home() / ".illegibility_calls.json"
+
+
+def _record_call(name: str, call_id: str) -> None:
+    """Persist run name -> FunctionCall id.
+
+    Without this the id exists only in the launching terminal's scrollback, and
+    there is no way to cancel a run afterwards: Modal exposes no API or CLI to
+    enumerate a deployed app's in-flight calls, and stopping the CONTAINER is
+    worse than useless -- max_retries fires and the run resumes from its last
+    checkpoint, which for a diverged arm means resuming the dead policy.
+
+    Cost of not having it: lam0-s1 entered the absorbing state at update ~2780
+    and could not be stopped, burning 8 H200s for the remainder.
+    """
+    try:
+        calls = json.loads(CALLS_FILE.read_text()) if CALLS_FILE.exists() else {}
+    except (OSError, ValueError):
+        calls = {}
+    calls[name] = call_id
+    try:
+        CALLS_FILE.write_text(json.dumps(calls, indent=2, sort_keys=True))
+    except OSError:
+        pass          # never fail a launch over bookkeeping
+
+
+def stop(name: str) -> None:
+    """Cancel a launched run by name, using the id recorded at launch."""
+    import modal
+
+    try:
+        calls = json.loads(CALLS_FILE.read_text())
+    except (OSError, ValueError):
+        raise SystemExit(f"no launch record at {CALLS_FILE}; nothing to stop")
+    if name not in calls:
+        raise SystemExit(
+            f"no recorded call for {name!r}. Known: {sorted(calls)}\n"
+            f"Runs launched before this file existed cannot be stopped by name.")
+    modal.FunctionCall.from_id(calls[name]).cancel()
+    print(f"[stop] cancelled {name} ({calls[name]})")
+
+
 def train_many(cfgs: list[RunConfig], root: Path,
                detach: bool = True) -> list[tuple[str, str]]:
     """Returns [(run_name, function_call_id)] so a caller can bound
@@ -203,6 +246,7 @@ def train_many(cfgs: list[RunConfig], root: Path,
         print(f"[launch] {cfg.name}: {call.object_id}  "
               f"({cfg.resources.gpu_spec}, {cfg.train.updates} updates)")
         launched.append((cfg.name, call.object_id))
+        _record_call(cfg.name, call.object_id)
     print(f"\n{len(cfgs)} run(s) launched. Logs: modal app logs {APP_NAME}")
     return launched
 

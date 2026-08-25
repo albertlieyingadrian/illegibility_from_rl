@@ -59,6 +59,10 @@ while true; do
       fire alarm "[ALARM] $a ppo_kl crossed 0.01 (upd=$f_upd) -- led both 5k divergences by 20-28 updates"
     gt "$f_grad_max" "> 5.0" && \
       fire gn "[DIVERGING] $a grad_norm peaked at $f_grad_max around upd $f_grad_max_at (healthy tops out near 0.8)"
+    # Checked BEFORE the latching signals, because it is the one that means
+    # "stop paying for this arm now".
+    [ "${f_dead:-0}" = "1" ] && \
+      fire dead "[DEAD] $a in the absorbing state at upd=$f_upd: grad_norm $f_grad (recent) ~ 0, len=$f_lmean. Producing nothing -- stop it."
     [ -n "$f_degraded_at" ] && \
       fire deg "[DEGRADED] $a score hit $f_degraded_score at upd $f_degraded_at, vs its own best $f_degraded_peak (now $f_score at upd $f_upd)"
     gt "$f_lmean" "< 400" && \
@@ -85,7 +89,7 @@ while true; do
     LAST[$a]=$f_upd
     unset f_upd f_grad_max f_grad_max_at f_alarm f_fatal f_done f_degraded_at \
           f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped \
-          f_degraded_score f_degraded_peak
+          f_degraded_score f_degraded_peak f_dead
   done
   [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
   [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"

@@ -272,7 +272,7 @@ on sign-length coupling. Expect 1-3 accuracy points, not a fix.
 
 ---
 
-# Addendum: lambda=0 DOES hit the ppo_kl runaway, and survives it
+# Addendum: lambda=0 hits the ppo_kl runaway too -- and DIES of it (corrected)
 
 Section 2 above says the length penalty is "why lambda>0 gets there and
 lambda=0 does not". The second half is wrong. lam0-s1 ran the experiment for us
@@ -291,25 +291,44 @@ at update 2700:
 Identical opening to lam1e4-s1 and mini8x8-s2: ppo_kl climbs ~50x over ten
 updates with advantages entirely normal. It reached grad_norm 6.86, which is
 higher than mini8x8-s2's reading two updates before that arm's point of no
-return. Then it came back: ppo_kl 0.39 -> 0.005, grad_norm 6.86 -> 0.99, over
-about twelve updates.
+return. Then it appeared to come back: ppo_kl 0.39 -> 0.005, grad_norm 6.86 ->
+0.99, over about twelve updates.
+
+**IT DID NOT RECOVER.** I read the window up to update 2,758, saw score back at
+0.50, and called it a recovery. The collapse came at 2,780:
+
+    upd    len  trunc   grad   ppo_kl    ent   score
+   2750   3362  0.180  1.034  0.00647  0.153   0.241
+   2800   7481  0.891  0.000  0.01661  0.254   0.000
+   2850   8128  0.992  0.000  0.00074  1.454   0.000
+   2950   8192  1.000  0.000  0.00004  0.024   0.000
+   3300   8192  1.000  0.000  0.00001  0.010   0.000
+
+Held-out eval at update 3,000: **acc 0.000, 8,192 tokens**. The absorbing state,
+reached ~80 updates after the excursion I described as survived. lam0-s2, the
+other control, is healthy at the same horizon (0.693 at update 3,000), so this
+is one seed of two.
 
 The difference is what section 3 predicts. `critic/score/min` never left
 [-0.29, 0.00] through the whole excursion -- at lambda=0 with short answers
 there is no unbounded penalty to convert an elevated ratio into a 288-norm
 gradient. The trigger fired and there was no accelerant, so nothing latched.
 
-So the corrected claim is NOT "lambda protects against the runaway". It is:
+So the corrected claim is:
 
-  * the ppo_kl runaway is a property of k=2 + cispo, and reaches every arm
+  * the ppo_kl runaway is a property of k=2 + cispo and reaches every arm
     eventually, lambda=0 included;
   * lambda raises grad_norm 1.7x, which makes it arrive sooner;
-  * whether the excursion is survivable is decided by whether an unbounded
-    reward outlier lands while it is happening.
+  * an unbounded reward outlier makes death faster and more likely, but is
+    NOT required. lam0-s1 died with score/min never below -0.29, and
+    caponly-s1 died with the cap holding at -1.819 and advantages bounded at
+    -2.12 (see fix-5k/RESULT-cap-is-not-sufficient.md).
 
-That is the strongest evidence yet for caponly, and it is a natural experiment
-rather than a designed one: lam0-s1 is what a capped run looks like when the
-trigger fires, because at lambda=0 the reward was effectively already bounded.
+I originally wrote that this was "the strongest evidence yet for caponly",
+reasoning that lam0-s1 showed a trigger without an accelerant being survivable.
+That was wrong twice over: lam0-s1 did not survive, and caponly-s1 later died
+the same way with the cap demonstrably working. Bounding the reward buys time,
+not safety.
 
 Worth noting against the "outlier alone is sufficient" reading: lam1e4-s2, the
 healthy surviving 5k arm, has smin_all = -6.07. It ate a -6 outlier and did not

@@ -108,6 +108,16 @@ def test_degradation_reports_the_score_at_the_trip_not_now(stat):
     assert s["degraded_peak"] > s["degraded_score"]
 
 
+def test_absorbing_state_is_detected(stat):
+    """The gap that let lam0-s1 burn ~520 updates after it died: every other
+    check had already latched and been dismissed, so the actual death was
+    silent. grad_norm goes identically to 0 in the absorbing state."""
+    for arm in ("lam1e4-s1", "lam15e5-s2"):
+        assert stat(arm)["dead"] == 1, arm
+    for arm in ("lam1e4-s2", "lam0-s1", "lam0-s2", "mini8x8-s1"):
+        assert stat(arm)["dead"] == 0, f"{arm} was healthy at its cached snapshot"
+
+
 def test_empty_log_does_not_look_healthy():
     assert arm_status.status("") == {
         "alarm": 0, "fatal": "", "done": 0, "seqagg": 0, "capped": 0, "upd": 0}

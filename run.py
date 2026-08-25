@@ -5,6 +5,7 @@
     python run.py train configs/base.yaml --set actor.lr=2e-6 --name lr2e6
     python run.py train configs/base.yaml --dry-run        # print the verl command
     python run.py sweep configs/base.yaml --grid reward.terms.0.coeff=0,1e-4,1.5e-4
+    python run.py stop lam0-s1                             # cancel a running arm
 
 `--set` and `--grid` take dotted paths into the YAML (so the async block is
 `async.staleness_threshold`) and parse values with YAML rules, i.e. `1e-4` is a
@@ -181,6 +182,12 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"{r.name:<32}{ck:>22}{r.log_lines:>11}")
 
 
+def cmd_stop(args: argparse.Namespace) -> None:
+    from modal_infra import launch
+
+    launch.stop(args.run)
+
+
 def cmd_logs(args: argparse.Namespace) -> None:
     from modal_infra import runs
 
@@ -226,6 +233,10 @@ def main() -> None:
                    help="keep optimizer state on the N newest checkpoints (0 = none)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_clean)
+
+    p = sub.add_parser("stop", help="cancel a running run by name")
+    p.add_argument("run")
+    p.set_defaults(func=cmd_stop)
 
     p = sub.add_parser("logs", help="print or follow a run's training log")
     p.add_argument("run")

@@ -86,6 +86,18 @@ def status(text: str) -> dict[str, object]:
     out["grad_max_at"] = next(
         (u for u, v in series(rows, "actor/grad_norm") if v == out["grad_max"]), "")
 
+    # The ABSORBING STATE. A run that has finished dying has grad_norm
+    # identically 0 and entropy ~0.01: the policy is a deterministic loop, so
+    # there is nothing left to learn from. lam1e4-s1 read 2.0e-06 and
+    # lam15e5-s2 1.7e-09, against 0.36-0.47 for live arms.
+    #
+    # This needs its OWN signal because every other check latches. lam0-s1
+    # fired DIVERGING at update 2704, recovered enough to look survivable, then
+    # entered this state at ~2780 -- and because DIVERGING and DEGRADED had
+    # already fired and been dismissed, nothing reported the actual death. It
+    # burned 8 GPUs for ~520 updates unnoticed.
+    out["dead"] = int(out["upd"] > 100 and (out["grad"] or 1.0) < 0.05)
+
     # Degradation relative to the arm's OWN best, not an absolute threshold:
     # score is structurally lower at higher lambda, so an absolute cut flagged
     # lam15e5-s1 at update 502 when it ran healthily to 2528. Rolling 10-point
