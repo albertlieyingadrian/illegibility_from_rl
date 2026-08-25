@@ -65,6 +65,20 @@ while true; do
     python3 -c "import sys;sys.exit(0 if $gn>5.0 else 1)" 2>/dev/null && [ -z "${SEEN[$a.gn]}" ] && \
       { echo "[DIVERGING] $a grad_norm $gn (healthy tops out near 0.8) at upd=$upd"; SEEN[$a.gn]=1; }
 
+    # Length collapse, which grad_norm catches only after the fact. seqagg-s1
+    # went response_length/min 37 -> 5 at update 20 and mean 1998 -> 12 by
+    # update 30, while grad_norm did not cross 5 until update 67. Under
+    # seq-mean-token-mean a T-token response weights each of its tokens 1/T, so
+    # one 5-token completion outweighs a 6000-token one per token by 1200x --
+    # and with a length penalty short responses have positive advantage, so it
+    # is self-reinforcing. len_min is the leading indicator.
+    lmin=$(echo "$L" | grep -oE "response_length/min:[0-9.e+-]+" | tail -10 | cut -d: -f2 \
+           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.0f}' if v else 99999)")
+    lmean=$(echo "$L" | grep -oE "response_length/mean:[0-9.e+-]+" | tail -5 | cut -d: -f2 \
+           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{sum(v)/len(v):.0f}' if v else 99999)")
+    python3 -c "import sys;sys.exit(0 if ($lmin < 30 or $lmean < 400) else 1)" 2>/dev/null && [ -z "${SEEN[$a.len]}" ] && \
+      { echo "[LEN-COLLAPSE] $a response_length min=$lmin mean=$lmean at upd=$upd -- seqagg-s1 went from here to a dead 10-token policy in 10 updates"; SEEN[$a.len]=1; }
+
     # No forward progress. Two polls (~20min) to ride out a container restart,
     # whose vLLM boot alone is ~8min.
     if [ "$upd" = "${LAST[$a]}" ]; then
