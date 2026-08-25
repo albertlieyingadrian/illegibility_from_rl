@@ -45,6 +45,16 @@ while true; do
 
     [ -n "$err" ] && [ -z "${SEEN[$a.err]}" ] && \
       { echo "[ERROR] $a: $err (upd=$upd)"; SEEN[$a.err]=1; }
+
+    # The cap, asserted in production rather than only in tests. With
+    # answer_length.max_penalty=1.0 the reward floor is -1.819, so any score
+    # below that means the cap is NOT live on the real reward path -- which is
+    # exactly the shape of the inert-TIS-arm bug (config set, code path never
+    # taken). Only meaningful for arms launched after commit db6292b.
+    smin=$(echo "$L" | grep -oE "critic/score/min:-?[0-9.e+-]+" | tail -60 | cut -d: -f2 \
+           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.3f}' if v else 0)")
+    python3 -c "import sys;sys.exit(0 if $smin < -1.9 else 1)" 2>/dev/null && [ -z "${SEEN[$a.cap]}" ] && \
+      { echo "[CAP-BREACH] $a critic/score/min=$smin, below the -1.819 floor -- answer_length cap is not live (upd=$upd)"; SEEN[$a.cap]=1; }
     [ "$al" -gt 0 ] && [ -z "${SEEN[$a.alarm]}" ] && \
       { echo "[ALARM] $a ppo_kl crossed 0.01 at upd=$upd -- led both 5k divergences by 20-28 updates"; SEEN[$a.alarm]=1; }
     python3 -c "import sys;sys.exit(0 if $gn>5.0 else 1)" 2>/dev/null && [ -z "${SEEN[$a.gn]}" ] && \
