@@ -1,0 +1,104 @@
+"""arm_status against the real main-5k logs, where the outcome is known.
+
+The point of these is that every previous monitoring bug was untestable: it
+lived in a grep inside a bash loop. Each case below is an arm whose fate is
+recorded in runs/main-5k/POSTMORTEM.md, so a rule change that would have missed
+a real divergence, or fired on a healthy arm, fails here instead of at 3am.
+
+Skipped when the cached logs are absent (they are ~100MB and not in git);
+refresh with `modal volume get illegibility runs/<arm>/train.log`.
+"""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from modal_infra.scripts import arm_status  # noqa: E402
+
+LOGS = "/tmp/m5k"
+# arm -> update at which it broke, or None for arms that stayed healthy.
+FATE = {"lam1e4-s2": None, "mini8x8-s1": None, "lam0-s1": None, "lam0-s2": None,
+        "lam1e4-s1": 924, "mini8x8-s2": 744, "lam15e5-s1": 2528, "lam15e5-s2": 2362}
+
+
+def load(arm):
+    path = f"{LOGS}/{arm}.log"
+    if not os.path.exists(path):
+        pytest.skip(f"{path} not cached")
+    with open(path, errors="ignore") as f:
+        return f.read()
+
+
+@pytest.fixture(scope="module")
+def stat():
+    cache = {}
+    return lambda arm: cache.setdefault(arm, arm_status.status(load(arm)))
+
+
+@pytest.mark.parametrize("arm", [a for a, b in FATE.items() if b is None])
+def test_healthy_arms_trip_nothing(stat, arm):
+    """The failure that matters most: a rule that cries wolf gets ignored, and
+    then a real alarm is ignored too."""
+    s = stat(arm)
+    assert s["degraded_at"] == "", f"{arm} degradation false positive"
+    assert s["lmean"] > 400, f"{arm} length false positive ({s['lmean']})"
+    assert not s["fatal"], f"{arm} fatal false positive: {s['fatal']}"
+
+
+@pytest.mark.parametrize("arm,broke", [(a, b) for a, b in FATE.items() if b])
+def test_broken_arms_are_caught_at_or_before_the_break(stat, arm, broke):
+    s = stat(arm)
+    assert s["degraded_at"] != "", f"{arm} MISSED (broke at {broke})"
+    assert s["degraded_at"] <= broke + 20, (
+        f"{arm} flagged at {s['degraded_at']}, too late for a break at {broke}")
+
+
+def test_len_min_alone_is_not_a_signal_under_token_mean(stat):
+    """response_length/min < 30 happened 38 times in lam1e4-s2 across 3,500+
+    healthy updates, because a 5-token completion is 5 tokens out of ~366,000.
+    Only under seq-mean-token-mean's 1/T weighting does it matter -- so the
+    field is reported, and the watcher gates on `seqagg`."""
+    s = stat("lam1e4-s2")
+    assert s["lmin"] is not None
+    assert s["seqagg"] == 0
+
+
+def test_grad_norm_separates_the_two_failure_shapes(stat):
+    """Explosion arms blow grad_norm past 5; the collapse arm does not, which is
+    why length and degradation checks exist alongside it."""
+    assert stat("lam1e4-s1")["grad_max"] > 5
+    assert stat("mini8x8-s2")["grad_max"] > 5
+    for arm in ("lam1e4-s2", "lam0-s2"):
+        assert stat(arm)["grad_max"] < 5, arm
+
+
+def test_uncapped_arms_are_reported_as_uncapped(stat):
+    """main-5k predates max_penalty, so the cap assertion must not apply to it.
+    Firing it on lam1e4-s2 at score_min -2.705 was a false positive."""
+    assert stat("lam1e4-s2")["capped"] == 0
+    assert stat("lam1e4-s1")["smin_all"] < -1.819   # and it really is uncapped
+
+
+def test_update_count_is_read_from_an_unambiguous_field(stat):
+    """`grep -o "step:[0-9]*"` matched inside other keys and rendered blank in
+    the hourly heartbeat for the two furthest-along arms."""
+    assert stat("lam15e5-s2")["upd"] == pytest.approx(5000, abs=4)
+    assert stat("lam1e4-s1")["upd"] > 1700
+
+
+def test_a_dead_arm_does_not_look_calm(stat):
+    """lam1e4-s1 blew up at 924 and then ran to 1756 in an absorbing state where
+    grad_norm is identically 0.000 and score/min is pinned at -0.8199. A
+    recent-window view calls that healthy, so the watcher must threshold on the
+    whole-history extremes."""
+    s = stat("lam1e4-s1")
+    assert s["grad"] < 1          # the recent window really does look calm
+    assert s["grad_max"] > 200    # and the whole history really does not
+    assert s["grad_max_at"] == pytest.approx(940, abs=20)
+
+
+def test_empty_log_does_not_look_healthy():
+    assert arm_status.status("") == {
+        "alarm": 0, "fatal": "", "done": 0, "seqagg": 0, "capped": 0, "upd": 0}

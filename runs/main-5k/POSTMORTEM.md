@@ -269,3 +269,48 @@ our dumps, T-/T+ is 1.34 at lambda=0 and 1.36 at lambda=1e-4 -- lambda does not
 widen the gap, because "wrong answers are longer" already dominates. So the case
 for seq-agg HERE rests on the batch-shrinking effect measured in section 2a, not
 on sign-length coupling. Expect 1-3 accuracy points, not a fix.
+
+---
+
+# Addendum: lambda=0 DOES hit the ppo_kl runaway, and survives it
+
+Section 2 above says the length penalty is "why lambda>0 gets there and
+lambda=0 does not". The second half is wrong. lam0-s1 ran the experiment for us
+at update 2700:
+
+    upd    len     grad   ppo_kl  advmin   smin   score
+   2698   6032    0.532  0.00831   -0.94   0.00   0.508
+   2700   4739    0.845  0.01350   -0.94   0.00   0.711   <- alarm
+   2702   4651    2.994  0.06654   -0.88   0.00   0.562
+   2704   5927    6.856  0.39049   -0.94   0.00   0.359   <- peak
+   2706   6085    4.807  0.22726   -0.44  -0.29   0.138
+   2710   2506    4.052  0.07692   -0.56  -0.02   0.367
+   2714   2837    0.818  0.00545   -0.83  -0.02   0.374   <- recovered
+   2716   3183    0.988  0.00479   -0.69  -0.12   0.350
+
+Identical opening to lam1e4-s1 and mini8x8-s2: ppo_kl climbs ~50x over ten
+updates with advantages entirely normal. It reached grad_norm 6.86, which is
+higher than mini8x8-s2's reading two updates before that arm's point of no
+return. Then it came back: ppo_kl 0.39 -> 0.005, grad_norm 6.86 -> 0.99, over
+about twelve updates.
+
+The difference is what section 3 predicts. `critic/score/min` never left
+[-0.29, 0.00] through the whole excursion -- at lambda=0 with short answers
+there is no unbounded penalty to convert an elevated ratio into a 288-norm
+gradient. The trigger fired and there was no accelerant, so nothing latched.
+
+So the corrected claim is NOT "lambda protects against the runaway". It is:
+
+  * the ppo_kl runaway is a property of k=2 + cispo, and reaches every arm
+    eventually, lambda=0 included;
+  * lambda raises grad_norm 1.7x, which makes it arrive sooner;
+  * whether the excursion is survivable is decided by whether an unbounded
+    reward outlier lands while it is happening.
+
+That is the strongest evidence yet for caponly, and it is a natural experiment
+rather than a designed one: lam0-s1 is what a capped run looks like when the
+trigger fires, because at lambda=0 the reward was effectively already bounded.
+
+Worth noting against the "outlier alone is sufficient" reading: lam1e4-s2, the
+healthy surviving 5k arm, has smin_all = -6.07. It ate a -6 outlier and did not
+notice, just as lam0-s1 ate -16.15 at update 1314.

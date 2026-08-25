@@ -1,104 +1,83 @@
 #!/bin/bash
-# Persistent watch over running arms. Reads the FULL log (--tail 0), not the
-# 60-line default: at ~284 upd/h a 60-line tail covers 1-2 minutes of a 10
-# minute poll, so an [alarm] line would scroll past unseen. log_text fetches
-# the whole log either way, so this costs nothing but local grep.
+# Persistent watch over running arms. Emits ONLY actionable events, so silence
+# means healthy -- which holds only if every failure path emits something AND
+# nothing healthy emits. Both halves have failed here before:
 #
-# Emits ONLY actionable events, so silence means healthy -- which is only true
-# if every failure path emits something. The previous
-# version had `[ -z "$L" ] && continue`, so a failed log fetch silently dropped
-# the arm from monitoring entirely; that is the same shape as the failure that
-# let two arms burn 8 GPUs each for ~7h unnoticed.
+#   `[ -z "$L" ] && continue`     a failed fetch silently dropped an arm
+#   --tail 60 (the default)       alarms between 10-minute polls scrolled past
+#   len_min < 30 for every arm    fired on five healthy arms at once
+#   cap assertion for every arm   fired on main-5k, which predates the cap
+#
+# All four lived in ad-hoc greps that could not be tested. The extraction now
+# lives in arm_status.py, checked by tests/test_arm_status.py against the real
+# main-5k logs where every outcome is known. Change thresholds THERE and run the
+# tests; do not add a bare grep here.
 cd /root/illegibility_from_rl
 ARMS="${*:-lam1e4-s2 lam0-s1 lam0-s2 mini8x8-s1}"
+STATUS=modal_infra/scripts/arm_status.py
 declare -A SEEN LAST STALL FAIL
 tick=0
+
 while true; do
   tick=$((tick+1)); alive=0; beat=""
   for a in $ARMS; do
-    L=""
+    S=""
     for try in 1 2; do
-      L=$(python run.py logs "$a" --tail 0 2>/dev/null); [ -n "$L" ] && break; sleep 20
+      S=$(python run.py logs "$a" --tail 0 2>/dev/null | python3 "$STATUS" 2>/dev/null)
+      [ -n "$S" ] && [ "$S" != "empty=1" ] && break
+      S=""; sleep 20
     done
 
     # A fetch failure is an EVENT, not a reason to skip the arm.
-    if [ -z "$L" ]; then
+    if [ -z "$S" ]; then
       FAIL[$a]=$(( ${FAIL[$a]:-0} + 1 ))
       if [ "${FAIL[$a]}" -ge 2 ] && [ -z "${SEEN[$a.fetch]}" ]; then
-        echo "[FETCH-FAIL] $a: log unreadable for ${FAIL[$a]} consecutive polls -- arm is UNMONITORED, check by hand"
+        echo "[FETCH-FAIL] $a: log unreadable for ${FAIL[$a]} polls -- arm is UNMONITORED, check by hand"
         SEEN[$a.fetch]=1
       fi
       alive=$((alive+1)); beat="$beat $a=?"; continue
     fi
     FAIL[$a]=0
 
-    # Anchored: `step:N - training/global_step:M`. The old monitor read
-    # `[digest]` lines, which were simply absent on two arms -> blank field.
-    upd=$(echo "$L" | grep -oE "training/global_step:[0-9]+" | tail -1 | cut -d: -f2)
-    upd=${upd:-0}
-    gn=$(echo "$L" | grep -oE "actor/grad_norm:[0-9.e+-]+" | tail -40 | cut -d: -f2 \
-         | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{max(v):.2f}' if v else 0)")
-    al=$(echo "$L" | grep -c "\[alarm\]")
-    fin=$(echo "$L" | grep -c "Training completed or interrupted")
-    err=$(echo "$L" | grep -m1 -oE "Traceback|CUDA out of memory|verl exited with code [0-9]+")
+    eval "$(echo "$S" | sed 's/^/f_/')"      # f_upd, f_grad_max, f_alarm, ...
 
-    if [ "$fin" -ge 1 ]; then
-      [ -z "${SEEN[$a.done]}" ] && { echo "[DONE] $a finished at upd=$upd"; SEEN[$a.done]=1; }
+    if [ "${f_done:-0}" = "1" ]; then
+      [ -z "${SEEN[$a.done]}" ] && { echo "[DONE] $a finished at upd=$f_upd"; SEEN[$a.done]=1; }
       continue
     fi
-    alive=$((alive+1)); beat="$beat $a=$upd"
+    alive=$((alive+1)); beat="$beat $a=$f_upd"
 
-    [ -n "$err" ] && [ -z "${SEEN[$a.err]}" ] && \
-      { echo "[ERROR] $a: $err (upd=$upd)"; SEEN[$a.err]=1; }
+    fire () {   # fire <key> <message>
+      [ -z "${SEEN[$a.$1]}" ] && { echo "$2"; SEEN[$a.$1]=1; }
+    }
+    gt () { python3 -c "import sys;sys.exit(0 if ${1:-0} $2 else 1)" 2>/dev/null; }
 
-    # The cap, asserted in production rather than only in tests. With
-    # answer_length.max_penalty=1.0 the reward floor is -1.819, so any score
-    # below that means the cap is NOT live on the real reward path -- which is
-    # exactly the shape of the inert-TIS-arm bug (config set, code path never
-    # taken). Only meaningful for arms launched after commit db6292b.
-    smin=$(echo "$L" | grep -oE "critic/score/min:-?[0-9.e+-]+" | tail -60 | cut -d: -f2 \
-           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.3f}' if v else 0)")
-    python3 -c "import sys;sys.exit(0 if $smin < -1.9 else 1)" 2>/dev/null && [ -z "${SEEN[$a.cap]}" ] && \
-      { echo "[CAP-BREACH] $a critic/score/min=$smin, below the -1.819 floor -- answer_length cap is not live (upd=$upd)"; SEEN[$a.cap]=1; }
-    [ "$al" -gt 0 ] && [ -z "${SEEN[$a.alarm]}" ] && \
-      { echo "[ALARM] $a ppo_kl crossed 0.01 at upd=$upd -- led both 5k divergences by 20-28 updates"; SEEN[$a.alarm]=1; }
-    python3 -c "import sys;sys.exit(0 if $gn>5.0 else 1)" 2>/dev/null && [ -z "${SEEN[$a.gn]}" ] && \
-      { echo "[DIVERGING] $a grad_norm $gn (healthy tops out near 0.8) at upd=$upd"; SEEN[$a.gn]=1; }
+    [ -n "$f_fatal" ] && fire err "[ERROR] $a: $f_fatal (upd=$f_upd)"
+    [ "${f_alarm:-0}" = "1" ] && \
+      fire alarm "[ALARM] $a ppo_kl crossed 0.01 (upd=$f_upd) -- led both 5k divergences by 20-28 updates"
+    gt "$f_grad_max" "> 5.0" && \
+      fire gn "[DIVERGING] $a grad_norm peaked at $f_grad_max around upd $f_grad_max_at (healthy tops out near 0.8)"
+    [ -n "$f_degraded_at" ] && \
+      fire deg "[DEGRADED] $a score fell below 35% of its own best (${f_score} vs ${f_score_max}) from upd $f_degraded_at"
+    gt "$f_lmean" "< 400" && \
+      fire len "[LEN-COLLAPSE] $a response_length mean=$f_lmean at upd=$f_upd (healthy 2000-6500; seqagg-s1 died at 12)"
+    # 1/T per-token weighting makes ONE short completion dominate -- seq-agg only.
+    [ "${f_seqagg:-0}" = "1" ] && gt "$f_lmin" "< 30" && \
+      fire lmin "[LEN-RISK] $a (seq-agg) response_length min=$f_lmin at upd=$f_upd -- seqagg-s1 died 10 updates after this"
+    # Only meaningful where the cap is actually configured.
+    [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -1.9" && \
+      fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all below the -1.819 floor -- answer_length cap is not live"
 
-    # Length collapse, which grad_norm catches only after the fact. seqagg-s1
-    # went response_length/min 37 -> 5 at update 20 and mean 1998 -> 12 by
-    # update 30, while grad_norm did not cross 5 until update 67. Under
-    # seq-mean-token-mean a T-token response weights each of its tokens 1/T, so
-    # one 5-token completion outweighs a 6000-token one per token by 1200x --
-    # and with a length penalty short responses have positive advantage, so it
-    # is self-reinforcing. len_min is the leading indicator.
-    # len_min ONLY applies under seq-agg, where the 1/T weighting exists. Under
-    # token-mean a 5-token completion is 5 tokens out of ~366,000 and is
-    # entirely normal: response_length/min went below 30 thirty-eight times in
-    # lam1e4-s2, which was healthy for 3,500+ updates. Gating this wrong turned
-    # the watcher into a false-alarm generator across five healthy arms, which
-    # is its own failure -- a monitor that cries wolf gets ignored.
-    lmean=$(echo "$L" | grep -oE "response_length/mean:[0-9.e+-]+" | tail -5 | cut -d: -f2 \
-           | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{sum(v)/len(v):.0f}' if v else 99999)")
-    trip="$lmean < 400"
-    if echo "$L" | grep -q "loss_agg_mode=seq-mean-token-mean"; then
-      lmin=$(echo "$L" | grep -oE "response_length/min:[0-9.e+-]+" | tail -10 | cut -d: -f2 \
-             | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{min(v):.0f}' if v else 99999)")
-      trip="$trip or $lmin < 30"
-    fi
-    python3 -c "import sys;sys.exit(0 if ($trip) else 1)" 2>/dev/null && [ -z "${SEEN[$a.len]}" ] && \
-      { echo "[LEN-COLLAPSE] $a response_length mean=$lmean at upd=$upd (healthy is 2000-6500; seqagg-s1 died at 12)"; SEEN[$a.len]=1; }
-
-    # No forward progress. Two polls (~20min) to ride out a container restart,
-    # whose vLLM boot alone is ~8min.
-    if [ "$upd" = "${LAST[$a]}" ]; then
-      STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))
-      [ "${STALL[$a]}" -ge 2 ] && [ -z "${SEEN[$a.stall]}" ] && \
-        { echo "[STALLED] $a stuck at upd=$upd for ${STALL[$a]} polls"; SEEN[$a.stall]=1; }
+    if [ "$f_upd" = "${LAST[$a]}" ]; then
+      STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))          # 2 polls rides out a
+      [ "${STALL[$a]}" -ge 2 ] && \
+        fire stall "[STALLED] $a stuck at upd=$f_upd for ${STALL[$a]} polls"   # ~8min vLLM boot
     else
       STALL[$a]=0; unset SEEN[$a.stall]
     fi
-    LAST[$a]=$upd
+    LAST[$a]=$f_upd
+    unset f_upd f_grad_max f_grad_max_at f_alarm f_fatal f_done f_degraded_at \
+          f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped
   done
   [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
   [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"

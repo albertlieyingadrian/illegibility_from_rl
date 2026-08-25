@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Derive an arm's health from its training log. Reads the log on stdin, prints
+one `key=value` line per field for the watcher to compare against thresholds.
+
+Split out of watch_arms.sh because three successive monitoring bugs all lived in
+ad-hoc greps that could not be tested: a failed fetch silently skipped an arm, a
+60-line tail hid alarms between polls, and a seq-agg-specific rule fired on five
+healthy arms. Everything here is checked by tests/test_arm_status.py against the
+real main-5k logs, where the answers are known.
+
+    python run.py logs <arm> --tail 0 | arm_status.py
+"""
+
+from __future__ import annotations
+
+import re
+import statistics as st
+import sys
+
+STEP = re.compile(r"step:(\d+) - ")
+# Interesting because it is the ONLY leading indicator for the off-policy
+# runaway, which is invisible in reward and entropy until it is over.
+ALARM = re.compile(r"\[alarm\]")
+FATAL = re.compile(r"Traceback|CUDA out of memory|Invalid loss_agg_mode|"
+                   r"verl exited with code \d+")
+DONE = re.compile(r"Training completed or interrupted")
+
+
+def parse(text: str) -> dict[int, dict[str, float]]:
+    """{param_version -> metrics}. One `step:N - k:v - k:v` line per version,
+    emitted by both the trainer and the rollouter, so entries merge."""
+    rows: dict[int, dict[str, float]] = {}
+    for line in text.splitlines():
+        m = STEP.search(line)
+        if not m:
+            continue
+        row = rows.setdefault(int(m.group(1)), {})
+        for kv in line[m.end():].split(" - "):
+            if ":" not in kv:
+                continue
+            k, v = kv.rsplit(":", 1)
+            try:
+                row[k.strip()] = float(v)
+            except ValueError:
+                pass
+    return rows
+
+
+def series(rows, key) -> list[tuple[int, float]]:
+    """(optimizer update, value). An update is 2 param versions at trigger 2;
+    the watcher reports updates because that is the unit everything else uses."""
+    return sorted((2 * s, r[key]) for s, r in rows.items() if key in r)
+
+
+def status(text: str) -> dict[str, object]:
+    rows = parse(text)
+    out: dict[str, object] = {
+        "alarm": int(bool(ALARM.search(text))),
+        "fatal": (FATAL.search(text) or [""])[0] if FATAL.search(text) else "",
+        "done": int(bool(DONE.search(text))),
+        "seqagg": int("loss_agg_mode=seq-mean-token-mean" in text),
+        "capped": int("max_penalty" in text),
+    }
+    gs = series(rows, "training/global_step")
+    out["upd"] = int(gs[-1][1]) if gs else 0
+    if not rows:
+        return out
+
+    def recent(key, n, fn):
+        v = [x for _, x in series(rows, key)][-n:]
+        return fn(v) if v else None
+
+    out["grad"] = recent("actor/grad_norm", 40, max)
+    out["smin"] = recent("critic/score/min", 60, min)
+    out["lmean"] = recent("response_length/mean", 5, lambda v: sum(v) / len(v))
+    out["lmin"] = recent("response_length/min", 10, min)
+
+    # Whole-history extremes, which is what the watcher actually thresholds on.
+    # Two reasons a recent window is not enough. A spike between two 10-minute
+    # polls would never be seen at all. And an arm that has ALREADY died sits in
+    # an absorbing state that looks calm: lam1e4-s1 blew grad_norm to 288 at
+    # update 940, then ran to 1756 with grad_norm identically 0.000 and score
+    # pinned at -0.8199. Recent-window numbers call that healthy.
+    out["grad_max"] = recent("actor/grad_norm", 10 ** 9, max)
+    out["smin_all"] = recent("critic/score/min", 10 ** 9, min)
+    out["grad_max_at"] = next(
+        (u for u, v in series(rows, "actor/grad_norm") if v == out["grad_max"]), "")
+
+    # Degradation relative to the arm's OWN best, not an absolute threshold:
+    # score is structurally lower at higher lambda, so an absolute cut flagged
+    # lam15e5-s1 at update 502 when it ran healthily to 2528. Rolling 10-point
+    # mean below 35% of the running max, past update 500, is silent on all four
+    # healthy main-5k arms and fires on all four broken ones.
+    sc = series(rows, "critic/score/mean")
+    out["degraded_at"] = ""
+    if len(sc) >= 10:
+        run = -9e9
+        for i in range(len(sc) - 9):
+            window = [x for _, x in sc[i:i + 10]]
+            u, r = sc[i + 9][0], st.mean(window)
+            run = max(run, r)
+            if u > 500 and run > 0.1 and r < 0.35 * run:
+                out["degraded_at"] = u
+                break
+        out["score"] = st.mean(x for _, x in sc[-10:])
+        out["score_max"] = run
+    return out
+
+
+def main() -> None:
+    text = sys.stdin.read()
+    if not text.strip():
+        print("empty=1")
+        return
+    for k, v in status(text).items():
+        print(f"{k}={'' if v is None else v}")
+
+
+if __name__ == "__main__":
+    main()
