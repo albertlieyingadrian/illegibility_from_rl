@@ -314,3 +314,55 @@ trigger fires, because at lambda=0 the reward was effectively already bounded.
 Worth noting against the "outlier alone is sufficient" reading: lam1e4-s2, the
 healthy surviving 5k arm, has smin_all = -6.07. It ate a -6 outlier and did not
 notice, just as lam0-s1 ate -16.15 at update 1314.
+
+---
+
+# Addendum: the mini16 measurements. One prediction confirmed, one backwards.
+
+Measured over the second half of each arm's run so far (mini16-s1 at update 232,
+caponly-s1 at 508, seqagg-s2 at 536):
+
+    arm          upd/h  compl/upd  compl/h   partial_ratio  C   trainer_idle
+    mini16-s1      155        256    39792          0.0012  48         0.024
+    caponly-s1     296         64    18924          0.0517  12         0.484
+    seqagg-s2      323         64    20694          0.0590  12         0.481
+
+## Speed: the bigger batch is FASTER in the currency that matters
+
+1.9x fewer optimizer updates per hour, but **2.1x more completions per hour**.
+The reason is in the last column: `trainer/idle_ratio` falls from 0.484 to
+**0.024**. At C=12 the trainer spent half its life waiting for samples. C=48
+feeds it, and the extra GPU-seconds come out of idle rather than out of new
+hardware.
+
+So the worry that a 4x batch costs 4x the wall clock was reasonable but wrong in
+both directions: it costs 1.9x in updates and BUYS 2.1x in data. Wall clock to a
+fixed number of samples is better with the big batch. Whether updates or samples
+are the right currency is the open question mini16 exists to answer.
+
+## Partial rollout: exactly backwards
+
+Section 5 predicted C=48 would raise partial_ratio, "so far more sequences
+should straddle a sync". It fell 43x, from a mean of 0.0517 to 0.0012, and the
+share of steps with ANY partial went from 76% to 7%. mini16 is essentially
+100% single-version staleness.
+
+The mechanism is the trainer_idle column again, read the other way:
+
+  * C=12: the trainer is starved (idle 0.484). Syncs are driven by the trainer
+    finishing updates, and they land while generation is mid-flight, so requests
+    get aborted and resumed under new weights. The PipelineRL-ish behaviour we
+    had was an ARTIFACT OF THE BOTTLENECK.
+  * C=48: the trainer is saturated (idle 0.024), so the queue stays full,
+    `_should_pause_generation` holds the rollouter paused, and in-flight work
+    drains before the next sync. Nothing to abort, nothing to resume.
+
+So partial rollout fires more the more generation-bound you are. Fixing the
+bottleneck removes it. These two goals are in direct opposition, which section 5
+had as complementary -- and it means "get PipelineRL behaviour" is NOT available
+via C. It would need more frequent syncs (trigger=1, which costs the 1.34x that
+trigger=2 bought) and even then max_partial_span has never exceeded 1.
+
+mini16 is therefore a clean test of batch size at uniform k=2, and not a test of
+partial rollout at all. That is still the more important axis: what drives the
+runaway is policy displacement per version, which a 4x batch reduces directly.
