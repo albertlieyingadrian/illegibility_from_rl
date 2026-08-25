@@ -1,0 +1,67 @@
+#!/bin/bash
+# Persistent watch over running arms. Emits ONLY actionable events, so silence
+# means healthy -- which is only true if every failure path emits. The previous
+# version had `[ -z "$L" ] && continue`, so a failed log fetch silently dropped
+# the arm from monitoring entirely; that is the same shape as the failure that
+# let two arms burn 8 GPUs each for ~7h unnoticed.
+cd /root/illegibility_from_rl
+ARMS="${*:-lam1e4-s2 lam0-s1 lam0-s2 mini8x8-s1}"
+declare -A SEEN LAST STALL FAIL
+tick=0
+while true; do
+  tick=$((tick+1)); alive=0; beat=""
+  for a in $ARMS; do
+    L=""
+    for try in 1 2; do
+      L=$(python run.py logs "$a" 2>/dev/null); [ -n "$L" ] && break; sleep 20
+    done
+
+    # A fetch failure is an EVENT, not a reason to skip the arm.
+    if [ -z "$L" ]; then
+      FAIL[$a]=$(( ${FAIL[$a]:-0} + 1 ))
+      if [ "${FAIL[$a]}" -ge 2 ] && [ -z "${SEEN[$a.fetch]}" ]; then
+        echo "[FETCH-FAIL] $a: log unreadable for ${FAIL[$a]} consecutive polls -- arm is UNMONITORED, check by hand"
+        SEEN[$a.fetch]=1
+      fi
+      alive=$((alive+1)); beat="$beat $a=?"; continue
+    fi
+    FAIL[$a]=0
+
+    # Anchored: `step:N - training/global_step:M`. The old monitor read
+    # `[digest]` lines, which were simply absent on two arms -> blank field.
+    upd=$(echo "$L" | grep -oE "training/global_step:[0-9]+" | tail -1 | cut -d: -f2)
+    upd=${upd:-0}
+    gn=$(echo "$L" | grep -oE "actor/grad_norm:[0-9.e+-]+" | tail -40 | cut -d: -f2 \
+         | python3 -c "import sys;v=[float(x) for x in sys.stdin if x.strip()];print(f'{max(v):.2f}' if v else 0)")
+    al=$(echo "$L" | grep -c "\[alarm\]")
+    fin=$(echo "$L" | grep -c "Training completed or interrupted")
+    err=$(echo "$L" | grep -m1 -oE "Traceback|CUDA out of memory|verl exited with code [0-9]+")
+
+    if [ "$fin" -ge 1 ]; then
+      [ -z "${SEEN[$a.done]}" ] && { echo "[DONE] $a finished at upd=$upd"; SEEN[$a.done]=1; }
+      continue
+    fi
+    alive=$((alive+1)); beat="$beat $a=$upd"
+
+    [ -n "$err" ] && [ -z "${SEEN[$a.err]}" ] && \
+      { echo "[ERROR] $a: $err (upd=$upd)"; SEEN[$a.err]=1; }
+    [ "$al" -gt 0 ] && [ -z "${SEEN[$a.alarm]}" ] && \
+      { echo "[ALARM] $a ppo_kl crossed 0.01 at upd=$upd -- led both 5k divergences by 20-28 updates"; SEEN[$a.alarm]=1; }
+    python3 -c "import sys;sys.exit(0 if $gn>5.0 else 1)" 2>/dev/null && [ -z "${SEEN[$a.gn]}" ] && \
+      { echo "[DIVERGING] $a grad_norm $gn (healthy tops out near 0.8) at upd=$upd"; SEEN[$a.gn]=1; }
+
+    # No forward progress. Two polls (~20min) to ride out a container restart,
+    # whose vLLM boot alone is ~8min.
+    if [ "$upd" = "${LAST[$a]}" ]; then
+      STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))
+      [ "${STALL[$a]}" -ge 2 ] && [ -z "${SEEN[$a.stall]}" ] && \
+        { echo "[STALLED] $a stuck at upd=$upd for ${STALL[$a]} polls"; SEEN[$a.stall]=1; }
+    else
+      STALL[$a]=0; unset SEEN[$a.stall]
+    fi
+    LAST[$a]=$upd
+  done
+  [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
+  [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"
+  sleep 600
+done
