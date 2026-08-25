@@ -104,3 +104,48 @@ At roughly 230 upd/h that is another ~8h to reach 4,700 and ~9h to 5,000.
 Until then the honest statement is: lambda=1e-4 peaks at ~2,500 updates and
 declines steadily after, n=2. Attributing that decline to lambda specifically
 requires the lambda=0 arms at a matched horizon.
+
+---
+
+# Correction: held-out accuracy is much flatter than training reward
+
+Both lambda=1e-4 eval trajectories, n=2000 (500 prompts x 4 samples, SE ~0.011):
+
+    upd    lam1e4-s2 (4x16)      mini8x8-s1 (8x8)
+            acc     tokens        acc     tokens
+     500  0.717       3409      0.562       1976
+    1000  0.691       2706         -           -
+    1500  0.688       2408         -           -
+    2000  0.632       2175      0.713       2947
+    2500  0.694       2855      0.739       2760
+    3000  0.706       3052      0.653       2103
+    4000  0.673       2678      0.655       3213
+    4500  0.614       2725      0.612       3437
+    5000     -           -      0.184        455
+
+I wrote above that "lambda=1e-4 peaks at ~2,500 updates and declines steadily
+after". That is right for TRAINING REWARD and overstated for ACCURACY, which is
+the quantity the project actually cares about. Reward = correctness - lambda*len,
+so it moves with compression even when capability does not.
+
+On held-out accuracy lam1e4-s2 goes 0.717 -> 0.614 across 4,000 updates. That is
+~9 SE, so real, but it is gentle erosion rather than a cliff, and it is not
+monotone (0.632 at 2,000, back to 0.706 at 3,000). Token count is not monotone
+either: 3,409 -> 2,408 -> 3,052 -> 2,725. The arm compresses and re-expands.
+
+The cliff is real but so far belongs to ONE arm: mini8x8-s1 between 4,500 and
+5,000. lam1e4-s2 shows no sign of it through 4,500 -- though as of update 4,786
+it is truncating 61% of responses at 8192 with training score -0.73, so it may
+be entering the same failure by the lengthening route.
+
+## What is still not established
+
+Whether 0.614 at 4,500 is a COST depends entirely on lambda=0 at 4,500, which we
+do not have. RUNBOOK 2.6 has lambda=0 at 0.720 / 4,553 tokens at step 1600. If
+lambda=0 holds ~0.72 at 4,500, then lambda=1e-4 is paying ~0.11 accuracy for a
+40% shorter CoT and the headline claim fails at long horizon. If lambda=0 erodes
+to ~0.61 as well, the compression is still free and both arms are just showing
+what 4,500 updates does to a 1.7B model.
+
+Those are opposite conclusions from the same lambda=1e-4 data, which is the
+whole reason lam0 is in this sweep. It is at update ~3,000.
