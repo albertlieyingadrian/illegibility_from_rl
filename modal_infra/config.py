@@ -172,6 +172,11 @@ class RewardTerm(_Base):
     type: str
     coeff: float
     name: str | None = None      # defaults to `type` (+ field) in rewards.py
+    # Floor on this term's contribution, in reward units. Unbounded penalties
+    # are the thing that turned a recoverable ppo_kl wobble into two dead runs:
+    # answer_length at 2e-3 bottoms out at -16.38 against a correctness signal
+    # of 1.0. Set it wherever a term prices an unbounded quantity.
+    max_penalty: float | None = None
 
 
 class RewardConfig(_Base):

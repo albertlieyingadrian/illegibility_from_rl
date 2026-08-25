@@ -60,6 +60,12 @@ reward:
       type: token_length
       field: answer
       coeff: 2.0e-3
+      # Uncapped this bottoms out at -16.38, i.e. 16x the correctness signal.
+      # It fired in 6 of 8 main-5k arms and, on an already-drifting policy, took
+      # grad_norm to 288 in three updates. Capped it is identical below 500
+      # answer-tokens -- the regime RUNBOOK 2.5 actually measured -- and flat
+      # above, so the reward floor is -1.82 rather than -17.20.
+      max_penalty: 1.0
   num_workers: 8
 
 # Rollout concurrency, C = ppo_mini_batch_size * require_batches

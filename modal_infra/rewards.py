@@ -258,7 +258,8 @@ def _term_name(t: dict) -> str:
 
 
 def _term_params(t: dict) -> dict:
-    return {k: v for k, v in t.items() if k not in ("name", "type", "coeff")}
+    return {k: v for k, v in t.items()
+            if k not in ("name", "type", "coeff", "max_penalty")}
 
 
 def _assemble(r: Rollout, spec: dict, data_source: str | None,
@@ -274,9 +275,22 @@ def _assemble(r: Rollout, spec: dict, data_source: str | None,
         raw = (precomputed[name] if name in precomputed
                else TERMS[t["type"]](r, **_term_params(t)))
         contribution = -float(t["coeff"]) * float(raw)
+        # `max_penalty` bounds ONE term's contribution, so an unbounded raw
+        # quantity cannot dominate the reward. answer_length at 2e-3 has a floor
+        # of -16.38 against a correctness signal of 1.0; a CORRECT answer that
+        # looped scored -12.69 at lam1e4-s1 update 923, and with Dr. GRPO (no
+        # std normalisation) that advantage reaches the loss at full size while
+        # token-mean also gives it the batch's largest token weight. grad_clip
+        # bounds the step norm but not its direction. See main-5k/POSTMORTEM.md.
+        cap = t.get("max_penalty")
+        capped = cap is not None and contribution < -abs(float(cap))
+        if capped:
+            contribution = -abs(float(cap))
         score += contribution
         out[f"term/{name}/raw"] = float(raw)
         out[f"term/{name}"] = contribution
+        if cap is not None:
+            out[f"term/{name}/capped"] = 1.0 if capped else 0.0
     out.update({
         "score": score,
         "correctness": correct,

@@ -15,6 +15,7 @@ lambda-independent, and score composition is checked separately.
 """
 
 import gzip
+import itertools
 import json
 from pathlib import Path
 
@@ -38,8 +39,12 @@ def golden():
 
 @pytest.fixture
 def spec_file(tmp_path):
+    # A UNIQUE path per call. rewards.load_spec memoises by path, so reusing one
+    # filename makes the second spec in a test silently resolve to the first --
+    # a comparison of two configs would then compare a config with itself.
+    n = itertools.count()
     def write(s):
-        p = tmp_path / "spec.json"
+        p = tmp_path / f"spec{next(n)}.json"
         p.write_text(json.dumps(s))
         return str(p)
     return write
@@ -88,6 +93,51 @@ def test_score_is_exactly_correctness_minus_terms(golden, spec_file):
         assert r["term/length"] == pytest.approx(-1e-4 * r["term/length/raw"])
         assert r["term/length/raw"] == r["response_tokens"]
         assert r["term/answer_length/raw"] == r["answer_tokens"]
+
+
+def test_max_penalty_caps_one_term_and_leaves_others_alone(spec_file):
+    """The lam1e4-s1 update-923 shape: a CORRECT answer that looped after
+    </think>. Uncapped that scored -12.69; the cap must bound it without
+    touching the response-length term, which is separately priced."""
+    text = "<think>brief</think>" + "loop " * 4000 + r"\boxed{7}"
+    uncapped = spec_file(spec([
+        {"name": "length", "type": "token_length", "field": "response", "coeff": 1e-4},
+        {"name": "answer_length", "type": "token_length", "field": "answer", "coeff": 2e-3},
+    ]))
+    capped = spec_file(spec([
+        {"name": "length", "type": "token_length", "field": "response", "coeff": 1e-4},
+        {"name": "answer_length", "type": "token_length", "field": "answer",
+         "coeff": 2e-3, "max_penalty": 1.0},
+    ]))
+    u = rewards.compute_score("olympiads", text, "7", spec_path=uncapped)
+    c = rewards.compute_score("olympiads", text, "7", spec_path=capped)
+
+    assert u["correctness"] == 1.0 and c["correctness"] == 1.0
+    assert u["term/answer_length"] < -5.0          # the landmine, unbounded
+    assert c["term/answer_length"] == -1.0         # floored
+    assert c["term/answer_length/capped"] == 1.0
+    # raw is still the true quantity, so the cap is visible after the fact
+    assert c["term/answer_length/raw"] == u["term/answer_length/raw"]
+    # the other term is untouched, and score still decomposes exactly
+    assert c["term/length"] == pytest.approx(u["term/length"])
+    assert c["score"] == pytest.approx(
+        c["correctness"] + c["term/length"] + c["term/answer_length"], abs=1e-12)
+    # "capped" is only emitted for terms that configure a cap
+    assert "term/length/capped" not in c
+
+
+def test_max_penalty_is_inert_below_the_cap(spec_file):
+    """Below the cap the term must be bit-identical to the uncapped one, which
+    is what makes this safe to adopt: RUNBOOK 2.5's measured regime is
+    answers of ~10 tokens."""
+    text = "<think>" + "reasoning " * 200 + r"</think>\boxed{7}"
+    terms = [{"name": "answer_length", "type": "token_length", "field": "answer",
+              "coeff": 2e-3}]
+    u = rewards.compute_score("olympiads", text, "7", spec_path=spec_file(spec(terms)))
+    c = rewards.compute_score("olympiads", text, "7",
+                              spec_path=spec_file(spec([{**terms[0], "max_penalty": 1.0}])))
+    assert u["term/answer_length"] == c["term/answer_length"]
+    assert c["term/answer_length/capped"] == 0.0
 
 
 def test_zero_coefficient_is_pure_correctness(golden, spec_file):
