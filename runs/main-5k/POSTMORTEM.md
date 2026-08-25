@@ -182,3 +182,90 @@ effective step size of lambda=1e-4, at the same nominal lr):
 Not recommended: `norm_adv_by_std_in_grpo: true` equalises the gradient scale
 but reintroduces the difficulty bias Dr. GRPO exists to remove. `dppo_tv` still
 works and still costs ~0.09 accuracy; prefer 1-3 first.
+
+---
+
+# Addendum: partial rollout is ON and almost never fires
+
+`async.partial_rollout: true` is already set, and verl's implementation IS
+PipelineRL-shaped. `FullyAsyncLLMServerClient.generate` loops: on
+`stop_reason in ("aborted","abort")` it re-issues
+`generate(prompt_ids + final_output.token_ids, ...)`, so the prefix becomes
+prompt and generation continues UNDER THE NEW WEIGHTS, tracking
+`min_global_steps`/`max_global_steps`. It differs from PipelineRL only in
+re-prefilling the prefix rather than keeping the stale KV cache (more correct,
+costs a prefill plus a hardcoded `asyncio.sleep(1)` per interruption).
+
+But `fully_async/partial/partial_ratio` -- defined in detach_utils.py as the
+fraction of completions with `max_global_steps != min_global_steps` -- has
+median **0.039-0.062**, with `max_partial_span` 1. So 94-96% of completions are
+generated end to end under ONE weight version. We have the machinery and none
+of the benefit, which is why our k=2 behaves like uniform staleness rather than
+ScaleRL's refreshed staleness.
+
+Cause: `_should_pause_generation()` pauses the rollouter whenever
+`staleness_samples >= max_required_samples` (= C = 12). It fires once per param
+version -- 1597 times in lam1e4-s2's log. With only 12 prompts in flight and the
+trainer consuming 8 per version, few are mid-generation when a sync lands.
+
+C is doing double duty: it sets the max sample age k AND the amount of in-flight
+generation. Raising `ppo_mini_batch_size` decouples them, because
+k = C/mini - 1 while C = mini * require_batches * (staleness+1) * trigger.
+
+    mini    C    k    in-flight prompts    completions/update
+      4    12    2                   12                    64   <- now
+     16    48    2                   48                   256
+     32    96    2                   96                   512   <- at the cap
+
+So ONE knob buys the bigger batch (item 3 above) and PipelineRL-like staleness.
+
+Budget for it: `fully_async/trainer/idle_ratio` is **0.39-0.46** and
+`rollouter/idle_ratio` is 0.00-0.13, so generation is the bottleneck and 4x the
+batch is NOT free -- but it is not 4x either, since in-flight generation rises
+with C (12 prompts across 6 vLLM replicas is 2 prompts / 32 sequences per
+replica today). Needs a 1-2h probe to price.
+
+## Addendum: on capping `answer_length` vs a binary format penalty
+
+RUNBOOK 2.5 says the term "must be per-token, not a binary format penalty",
+because a flat flag is group-constant when every completion complies and so is
+invisible to GRPO. That argument establishes a flat penalty is INERT AT
+EQUILIBRIUM -- which is what a guard rail should be -- not that it fails to stop
+the transition; during a transition compliance is mixed within a group and it
+fires at |advantage| ~ 1.
+
+Cheaper than re-litigating it: cap the existing term at 1.0, i.e.
+`min(2e-3 * answer_tokens, 1.0)`. Identical below 500 answer-tokens (the regime
+2.5 validated), flat above, and the reward floor goes 17.20 -> 1.82. Truncation
+semantics are untouched, since `split_think` already returns an empty answer
+when `</think>` is absent, so truncated responses have answer_tokens = 0.
+A binary flag would need that exemption added by hand or it would price the
+18% truncation rate the lambda=0 control runs at.
+
+Worth noting the term may be dead weight now: across 22 rollout dumps spanning
+updates 100-918 on both lambda=1e-4 seeds, max `answer_tokens` was 7-17 outside
+the blowup. And `length` prices the whole `response`, so relocating text from
+think to answer saves nothing -- the escape hatch 2.5 was built to close may not
+pay under the current reward. Cheap ablation, separate question.
+
+## Addendum: is seq-mean-token-mean standard? No, but the model matters
+
+token-mean is verl's default and DAPO argues for it; seq-mean-token-mean is the
+original GRPO. So item 2 above is a non-standard choice. However:
+
+  * Balanced Aggregation (arXiv 2605.04077) trains **Qwen3-1.7B, 8192 max
+    response, in verl, G=16, lr 1e-6, clip 0.2/0.28** -- our setup except a
+    global batch of 128 prompts. Last-step Acc@8 on Qwen3-1.7B:
+    seq 0.4481 / token 0.4360 / balanced 0.4695 (DAPO-17k), and
+    seq 0.4614 / token 0.4349 / balanced 0.4640 (Polaris). Peak is a wash; the
+    gap is at LAST STEP, i.e. late degradation.
+  * Tricks or Traps (arXiv 2508.08221) Takeaway 7: token-level suits BASE
+    models, sequence-level suits ALIGNED models. Qwen3-1.7B with
+    enable_thinking is on the aligned side.
+
+CAVEAT, tested and NOT confirmed: BA attributes token-agg's weakness to
+"sign-length coupling" (negative-advantage responses being longer). Measured on
+our dumps, T-/T+ is 1.34 at lambda=0 and 1.36 at lambda=1e-4 -- lambda does not
+widen the gap, because "wrong answers are longer" already dominates. So the case
+for seq-agg HERE rests on the batch-shrinking effect measured in section 2a, not
+on sign-length coupling. Expect 1-3 accuracy points, not a fix.
