@@ -38,9 +38,26 @@ because lambda guarantees short responses have positive advantage:
     a short response appears -> it dominates the gradient -> the update pushes
     hard toward shortness -> more short responses -> ...
 
-`response_length/min` is the trigger and the leading indicator. s1 drew a
-5-token completion at update 20 and was dead ten updates later; s2 has not drawn
-one below 990 yet, which is the only difference between them.
+`response_length/min` looked like the trigger. **seqagg-s2 falsifies that**: it
+has drawn six completions under 30 tokens (minimum 12) and is healthy at 536
+updates. A short completion is not sufficient even where the 1/T weighting
+applies, and the watcher rule keyed on it has been removed rather than retuned.
+
+What separates the seeds is WHEN, not whether. First 16 metric rows, mean/min:
+
+    s1   4:6446/2518   8:4997/5    12:3716/175  16:1982/5   20:1998/5   24:99/5
+    s2   4:4944/958    8:5672/471  12:6363/2120 16:5611/1765 20:5028/615 24:6526/1944
+
+s1 drew a 5-token completion at update **8**, while the policy was still fresh,
+and its mean declined monotonically from there. s2's minimum stayed above 471
+through update 34 and its sub-30 draws came later, once the policy had settled,
+where they were absorbed. That is a plausible story and it is n=2; the 1/T
+arithmetic below is solid, the trigger condition is not.
+
+No tested early indicator exists for this failure. A relative rule (5-point mean
+length below 50% of its running max) fires on s1 at update 20, ten updates
+before death -- but also on healthy s2 at update 122. In production what caught
+s1 was grad_max > 5, at update 67, about 37 updates after it was already dead.
 
 This is the mirror image of the main-5k finding. POSTMORTEM.md section 2a says
 token-mean makes the effective batch the TOKEN count, so compression shrinks it.

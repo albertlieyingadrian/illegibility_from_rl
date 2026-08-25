@@ -63,9 +63,11 @@ while true; do
       fire deg "[DEGRADED] $a score hit $f_degraded_score at upd $f_degraded_at, vs its own best $f_degraded_peak (now $f_score at upd $f_upd)"
     gt "$f_lmean" "< 400" && \
       fire len "[LEN-COLLAPSE] $a response_length mean=$f_lmean at upd=$f_upd (healthy 2000-6500; seqagg-s1 died at 12)"
-    # 1/T per-token weighting makes ONE short completion dominate -- seq-agg only.
-    [ "${f_seqagg:-0}" = "1" ] && gt "$f_lmin" "< 30" && \
-      fire lmin "[LEN-RISK] $a (seq-agg) response_length min=$f_lmin at upd=$f_upd -- seqagg-s1 died 10 updates after this"
+    # NO len_min rule, for seq-agg or otherwise. seqagg-s2 has drawn six
+    # completions under 30 tokens (min 12) and is healthy at 536 updates, so a
+    # short completion is not sufficient even where the 1/T weighting applies.
+    # A relative rule (5-pt mean < 50% of running max) fires on s2 at update
+    # 122. seq-agg collapse is caught by grad_max instead, ~37 updates late.
     # Only meaningful where the cap is actually configured.
     [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -1.9" && \
       fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all below the -1.819 floor -- answer_length cap is not live"
