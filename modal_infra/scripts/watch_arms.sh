@@ -3,7 +3,9 @@
 # 60-line default: at ~284 upd/h a 60-line tail covers 1-2 minutes of a 10
 # minute poll, so an [alarm] line would scroll past unseen. log_text fetches
 # the whole log either way, so this costs nothing but local grep.
-# means healthy -- which is only true if every failure path emits. The previous
+#
+# Emits ONLY actionable events, so silence means healthy -- which is only true
+# if every failure path emits something. The previous
 # version had `[ -z "$L" ] && continue`, so a failed log fetch silently dropped
 # the arm from monitoring entirely; that is the same shape as the failure that
 # let two arms burn 8 GPUs each for ~7h unnoticed.
