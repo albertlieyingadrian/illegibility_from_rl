@@ -63,3 +63,44 @@ by update 4,950 -- so the 5,000 eval may catch a trough rather than an
 absorbing state.
 
 What would settle it: lam1e4-s2's 5,000 eval, ~380 updates away.
+
+---
+
+# Replication: lam1e4-s2 declines too, and ends in the opposite direction
+
+200-update block means of `critic/score/mean`:
+
+    block        lam1e4-s2 (4x16)      mini8x8-s1 (8x8)
+                 score   len  trunc    score   len  trunc
+    3000-3200    0.427  3064  0.038    0.481  2346  0.005
+    3400-3600    0.445  2278  0.006    0.455  2122  0.005
+    3800-4000    0.409  2551  0.006    0.419  2717  0.017
+    4200-4400    0.403  3008  0.031    0.298  2101  0.019
+    4600-4800    0.272  3465  0.108    0.269  1656  0.000
+    4800-5000       --    --     --    0.089   339  0.000
+
+Both decline steadily from roughly update 3,400, and both fall off harder after
+4,600. That is two batch shapes and two seeds, so the DECLINE replicates.
+
+The ENDPOINT does not. mini8x8-s1 collapsed to 339 tokens; lam1e4-s2 is going
+the other way, lengthening to 3,465 with truncation climbing 0.006 -> 0.108, so
+its reward is falling because more responses hit 8192 and score zero. Same
+degradation, opposite degenerate solution. Neither is an off-policy event:
+max grad_norm is 1.09 for lam1e4-s2 and 1.75 for mini8x8-s1.
+
+## THE CONTROL IS NOT IN YET, AND THIS IS THE DESIGN'S WEAK POINT
+
+Everything above is lambda=1e-4. Whether the decline is caused by lambda or is
+just what 5,000 updates of RL does to a 1.7B model on this dataset is NOT
+answerable yet: lam0-s1 and lam0-s2 are at updates 2,869 and 2,813, roughly
+1,800 behind, and neither has reached the 3,400 mark where the decline starts.
+
+They are behind for a reason that is structural rather than incidental: lambda=0
+keeps responses ~4,700 tokens against lambda=1e-4's ~2,500, so it generates
+almost twice the tokens per update and runs proportionally slower. The control
+will always lag the treatment in update count at any given wall-clock moment.
+At roughly 230 upd/h that is another ~8h to reach 4,700 and ~9h to 5,000.
+
+Until then the honest statement is: lambda=1e-4 peaks at ~2,500 updates and
+declines steadily after, n=2. Attributing that decline to lambda specifically
+requires the lambda=0 arms at a matched horizon.
