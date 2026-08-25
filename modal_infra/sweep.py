@@ -205,6 +205,28 @@ def preflight(paths: list[Path], max_parallel: int) -> list[RunConfig]:
     return cfgs
 
 
+POLL_S = 60
+
+
+def _still_running(name: str, fc: Any) -> bool:
+    """True only while the call has not reached a terminal state.
+
+    ONLY a timeout means "not finished". A finished-with-error call re-raises
+    the remote exception from get(), and an earlier version treated any
+    exception as still-in-flight -- so the first arm to crash would have wedged
+    the sweep forever, holding a slot that never frees. A failed arm is
+    finished; the sweep should report it and move on.
+    """
+    try:
+        fc.get(timeout=0)
+        print(f"[sweep] {name} finished")
+    except TimeoutError:
+        return True
+    except Exception as e:
+        print(f"[sweep] {name} finished with {type(e).__name__}: {str(e)[:120]}")
+    return False
+
+
 def launch(paths: list[Path], root: Path, max_parallel: int = 0, delay: int = 0) -> None:
     """Submit arms, holding at most `max_parallel` in flight.
 
@@ -218,19 +240,9 @@ def launch(paths: list[Path], root: Path, max_parallel: int = 0, delay: int = 0)
     inflight: list[tuple[str, Any]] = []
     for i, p in enumerate(paths):
         while max_parallel and len(inflight) >= max_parallel:
-            still = []
-            for name, fc in inflight:
-                try:
-                    fc.get(timeout=0)
-                    print(f"[sweep] {name} finished")
-                except Exception as e:
-                    if type(e).__name__ in ("OutputExpiredError",):
-                        print(f"[sweep] {name} finished (output expired)")
-                    else:
-                        still.append((name, fc))
-            if len(still) == len(inflight):
-                time.sleep(60)
-            inflight = still
+            inflight = [x for x in inflight if _still_running(*x)]
+            if len(inflight) >= max_parallel:
+                time.sleep(POLL_S)
         if delay and i:
             time.sleep(delay)
         for name, cid in launcher.train(load(p), root=root):
@@ -243,7 +255,11 @@ def main(sweep_dir: Path, base_config: Path, axes: list[Axis],
     ap.add_argument("--dry-run", action="store_true",
                     help="write the arm configs and print the plan, launch nothing")
     ap.add_argument("--max-parallel", type=int, default=0,
-                    help="hold at most N arms in flight (0 = all at once)")
+                    help="hold at most N arms in flight, submitting the rest as "
+                         "slots free (0 = submit everything at once). NOTE this "
+                         "keeps THIS process alive for the whole sweep, polling "
+                         "every 60s -- kill it and the unlaunched arms never go. "
+                         "0 submits and exits, which is the robust mode.")
     ap.add_argument("--delay", type=int, default=0,
                     help="stagger submissions by N seconds; the dataset upload is "
                          "the only serial local cost, so 0 is usually right")

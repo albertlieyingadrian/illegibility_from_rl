@@ -118,3 +118,35 @@ def test_standalone_arm_does_not_track_later_base_edits(tmp_path):
     fake_base.write_text(fake_base.read_text().replace("  lr: 1.0e-6", "  lr: 5.0e-6"))
     assert config.load(inlined).actor.lr == 1.0e-6, "standalone arm followed base"
     assert config.load(linked).actor.lr == 5.0e-6, "extends arm did not follow base"
+
+
+# --- bounded launch ----------------------------------------------------------
+
+class _FakeCall:
+    """timeout=0 raises TimeoutError while pending; a finished call either
+    returns or re-raises whatever the remote function raised."""
+    def __init__(self, polls_until_done, exc=None):
+        self.left, self.exc, self.polls = polls_until_done, exc, 0
+
+    def get(self, timeout=None):
+        self.polls += 1
+        if self.left > 0:
+            self.left -= 1
+            raise TimeoutError("not done")
+        if self.exc:
+            raise self.exc
+        return 0
+
+
+def test_a_failed_arm_frees_its_slot(capsys):
+    """The deadlock: an arm that crashes must not hold a slot forever."""
+    assert sweep._still_running("boom", _FakeCall(0, RuntimeError("CUDA OOM"))) is False
+    assert "finished with RuntimeError" in capsys.readouterr().out
+
+
+def test_a_pending_arm_holds_its_slot():
+    assert sweep._still_running("pending", _FakeCall(3)) is True
+
+
+def test_a_successful_arm_frees_its_slot():
+    assert sweep._still_running("ok", _FakeCall(0)) is False

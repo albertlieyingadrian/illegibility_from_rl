@@ -32,9 +32,17 @@ is four coupled keys, and a cartesian product over them independently would be
 it builds configs in memory: the only record of an arm is the copy the run itself
 writes to the volume, and it cannot couple keys.
 
-Use `--max-parallel` for anything measuring SPEED. Twelve concurrent arms once
-contaminated the wall-clock numbers badly enough that the spread within a
-condition (295/287/154 upd/h) exceeded the spread between conditions.
+`--max-parallel N` holds at most N arms in flight and submits the rest as slots
+free up. Two reasons to use it: GPU cost (each arm is a whole 8-GPU container),
+and measurement contamination -- twelve concurrent arms once made the wall-clock
+spread WITHIN a condition (295/287/154 upd/h) exceed the spread between
+conditions.
+
+The catch: our launches are detached Modal calls that return immediately, so
+bounding needs polling, and that keeps the sweep process alive for the whole
+run. Kill it and the unlaunched arms never go. Default 0 submits everything and
+exits, which is the robust mode -- prefer it unless you are measuring speed or
+short of GPUs, and use tmux/nohup if you do bound it.
 
 ## Findings
 
