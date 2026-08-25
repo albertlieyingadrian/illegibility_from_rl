@@ -83,3 +83,38 @@ def test_list_valued_overrides_survive(tmp_path):
         [[{"_label": "a", "reward.terms.length.coeff": 1.5e-4}]])
     cfg = config.load(paths[0])
     assert [t.coeff for t in cfg.reward.terms if t.name == "length"] == [1.5e-4]
+
+
+def test_standalone_arm_inlines_base_and_keeps_its_comments(tmp_path):
+    """A standalone arm has to be readable on its own. yaml.dump would strip
+    base's comments, which are most of its value."""
+    pytest.importorskip("ruamel.yaml")
+    sweep_dir = tmp_path / "runs" / "sw"
+    paths = sweep.write_arms(
+        sweep_dir, BASE,
+        [[{"_label": "lam0", "reward.terms.length.coeff": 0.0}]],
+        standalone=True)
+    text = paths[0].read_text()
+    assert "extends" not in (__import__("yaml").safe_load(text) or {})
+    # base's own rationale survived the round trip
+    assert "lambda: the compression lever" in text
+    assert "DO NOT RAISE IT TO 4" in text, "the async rationale did not survive"
+    assert "THE batch size" in text
+    cfg = config.load(paths[0])
+    assert [t.coeff for t in cfg.reward.terms if t.name == "length"] == [0.0]
+    # and the untouched sibling term is still there
+    assert [t.coeff for t in cfg.reward.terms if t.name == "answer_length"] == [2.0e-3]
+
+
+def test_standalone_arm_does_not_track_later_base_edits(tmp_path):
+    """The tradeoff, pinned: extends-mode arms follow base, standalone ones do
+    not. Getting this backwards silently changes a finished experiment."""
+    pytest.importorskip("ruamel.yaml")
+    fake_base = tmp_path / "base.yaml"
+    fake_base.write_text(BASE.read_text())
+    axes = [[{"_label": "a", "train.updates": 100}]]
+    inlined = sweep.write_arms(tmp_path / "s1", fake_base, axes, standalone=True)[0]
+    linked = sweep.write_arms(tmp_path / "s2", fake_base, axes, standalone=False)[0]
+    fake_base.write_text(fake_base.read_text().replace("  lr: 1.0e-6", "  lr: 5.0e-6"))
+    assert config.load(inlined).actor.lr == 1.0e-6, "standalone arm followed base"
+    assert config.load(linked).actor.lr == 5.0e-6, "extends arm did not follow base"
