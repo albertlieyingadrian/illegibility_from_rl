@@ -69,3 +69,30 @@ training reward is not held-out accuracy. The evals will settle it.
 
 No configuration tested has removed this. dppo_tv is untested past 240 updates
 until these two arms report.
+
+---
+
+# mini16-s1 also dead: collapse, twice, with the cap holding
+
+    upd    len    grad   ppo_kl   score
+    280   ~200    0.86    0.012   0.083     first collapse
+    ~400  ~2500      -        -   ~0.40     recovered
+    700    157    1.79    0.030   0.147     second collapse
+    792     35    1.15    0.370   0.004     KILLED
+
+Worst score/min -1.82 throughout, so again the cap held and again it did not
+matter. Note this arm collapsed, recovered to ~2,500 tokens, and then collapsed
+again -- the recovery in these runs is real but does not confer immunity.
+
+mini16 is therefore 1 dead of 2 at update 792 of 2,000, and the "bigger batch
+stabilises" hypothesis is not supported so far. It measured its OTHER claim
+cleanly though: 2.1x more completions per hour at trainer_idle 0.024 vs 0.484.
+
+## Live tally
+
+    condition   status
+    caponly     1 diverged (1190), 1 clean at 1424
+    dppotv      2 clean at 1282 / 1364, max ppo_kl 0.001
+    seqagg      1 dead (30), 1 clean at 1244
+    mini16      1 dead (792), 1 running at 497
+    lam0        2 running at ~3100-3200, the control the sweep needs
