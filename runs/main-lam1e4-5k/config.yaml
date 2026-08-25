@@ -1,0 +1,52 @@
+# MAIN RUN: 5,000 updates of the settled recipe at lambda = 1e-4.
+#
+# lr 1e-6 and the 1e-4 per-token length penalty are base.yaml's values, so
+# nothing here overrides them -- they are named in this comment rather than
+# duplicated, because a value restated in two places is a value that will
+# eventually disagree with itself.
+#
+#   actor.lr                    1e-6      (RUNBOOK 2.4)
+#   reward.terms.length.coeff   1e-4      (RUNBOOK 2.6; flat accuracy 0 -> 1e-4,
+#                                          cliff at 1.5e-4)
+#   reward.terms.answer_length   2e-3     closes the escape hatch where the model
+#                                          empties <think> and moves the
+#                                          exposition into the reply
+#
+# OPERATING POINT (base.yaml, settled 2026-08-25): staleness 0.5, sync every 2
+# collections -> C=12, k=2. 280-284 upd/h measured over 480 updates, 0/4
+# diverged, best held-out accuracy of anything tested (0.706/0.734 @480).
+#
+# BUDGET. 5,000 updates at ~284 upd/h is ~17.6h, which fits inside Modal's 24h
+# function timeout -- so this should complete in ONE container, with no restart
+# boundary at all. Resume is verified end to end regardless, and max_retries 10
+# covers preemption (Modal preempts all GPU functions by default, no opt-out).
+#
+# CHECKPOINTS. save_freq 250 updates -> 20 checkpoints, ~68GB of weights plus
+# optimizer state on the newest 2 (keep_optimizer_states), so ~96GB total rather
+# than ~345GB unpruned. A restart costs at most 250 updates, about 53 minutes.
+#
+# WHAT TO WATCH, in order of how early it moves:
+#   actor/ppo_kl        floor ~0.001. PPO_KL_ALARM warns above 0.01. This is the
+#                       only leading indicator we have -- reward is LAGGING
+#                       (k=23 sat at reward +0.586 with grad_norm already 1.43),
+#                       and entropy is NOT predictive (min entropy overlapped
+#                       completely between diverged and clean runs).
+#   actor/grad_norm     healthy runs top out below 0.8; failures hit 150-11000.
+#   response_length/mean + the eval trajectory
+#
+# THE STANDING RISK. Every stability result behind this recipe comes from
+# 480-update runs, and 480 caught divergences that 240 could not see (k=5 failed
+# at updates 284 and 372 while looking healthy through 240). Nothing rules out a
+# k=2 divergence at update 2,000. cispo has no trust region, and arXiv 2602.04879
+# argues unconstrained methods diverge eventually rather than never. If ppo_kl
+# leaves its floor, `loss_mode: dppo_tv` is the demonstrated fix (0/3 at k=23
+# where cispo was 4/4) at a cost of roughly 0.09 accuracy.
+extends: ../../modal_infra/configs/base.yaml
+
+train:
+  updates: 5000
+  save_freq: 250
+  seed: 1
+
+eval:
+  every_steps: 500
