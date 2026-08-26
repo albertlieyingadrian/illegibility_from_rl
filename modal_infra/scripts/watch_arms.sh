@@ -86,13 +86,18 @@ while true; do
     [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -3.0" && \
       fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all -- answer_length cap is not live (capped floor is ~-1.85; uncapped arms reached -17.4)"
 
-    if [ "$f_upd" = "${LAST[$a]}" ]; then
+    # On the FIRST poll after a restart there is no prior observation, so
+    # neither branch may run: taking the "advancing" branch would delete a
+    # persisted stall latch for an arm that is still stuck, and re-alert on it
+    # every restart. (Observed: dppotv-s2 re-fired STALLED despite the latch
+    # being present in the file.)
+    if [ -z "${LAST[$a]+x}" ]; then
+      :
+    elif [ "$f_upd" = "${LAST[$a]}" ]; then
       STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))          # 2 polls rides out a
       [ "${STALL[$a]}" -ge 2 ] && \
         fire stall "[STALLED] $a stuck at upd=$f_upd for ${STALL[$a]} polls"   # ~8min vLLM boot
     else
-      # Clear the persisted entry too, or a restart resurrects a stall that
-      # has already resolved.
       STALL[$a]=0; unset SEEN[$a.stall]
       sed -i "/^${a}\.stall$/d" "$SEEN_FILE" 2>/dev/null
     fi
