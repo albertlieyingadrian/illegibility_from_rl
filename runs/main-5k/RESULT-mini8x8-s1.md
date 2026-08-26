@@ -199,3 +199,51 @@ lam0-s2's `mean_answer_tokens` goes 0.72 -> 0.82 -> 0.11 across these three
 points, i.e. the control performs the same answer-segment abandonment described
 in RESULT-answer-hack.md, on the same schedule. Another confirmation that the
 hack is driven by `answer_length`, not by lambda.
+
+
+---
+
+# Correction: lambda=0 is FLAT, not declining. And the 3,500 point was recovered.
+
+The previous section said "lambda=0 is eroding too", from three points:
+0.744 -> 0.730 -> 0.693. That was wrong, and it was wrong because a fourth point
+was MISSING rather than pending -- the update-3,500 control eval had failed
+silently in the checkpoint-write race (see the train.py fix). Re-run from the
+checkpoint it comes back **0.734**.
+
+The control, all six recovered points:
+
+    upd     500   1500   2000   2500   3000   3500
+    acc   0.716  0.743  0.744  0.730  0.693  0.734
+    tok    5015   4935   4314   4831   5310   4716
+
+mean 0.727, sd 0.018, against an eval SE of 0.011. That is flat. The 0.693 at
+3,000 was a dip, not the start of a trend, and I built a trend on it.
+
+## What the comparison now says
+
+Per-arm deltas against the control (negative = lambda costs accuracy):
+
+    lam1e4-s2 (4x16)   +0.001  -0.055  -0.112  -0.036  +0.013     mean -0.038
+    mini8x8-s1 (8x8)   -0.154  -0.031  +0.009  -0.040  -0.122     mean -0.068
+    pooled: 7 of 10 negative, mean -0.053, sd 0.055
+
+So lambda=1e-4 sits roughly **0.05 below** the control on average, for ~40%
+fewer tokens. The sign is mostly but not uniformly negative and the scatter
+(sd 0.055) is five times the eval SE, so this is arm-to-arm variation as much as
+a treatment effect. It is NOT the clean "zero cost" of RUNBOOK 2.6, and it is
+not a clear cost either.
+
+## Why this keeps moving, and what would settle it
+
+Three readings in three updates -- "the claim fails at long horizon", then
+"compression stays free", now "~0.05, maybe". Each flip came from new data, but
+the underlying problem is constant: **one surviving control arm**. lam0-s1 died
+at 2,780, so every delta above is measured against a single seed, and a 0.05
+seed effect is entirely ordinary at this scale (lam1e4-s2 and mini8x8-s1 differ
+from each other by up to 0.15 at matched updates).
+
+What settles it is more control seeds, not more horizon. A cheap, decisive run
+is 3-4 lambda=0 seeds and 3-4 lambda=1e-4 seeds to 2,500 updates -- inside the
+window where nothing has ever diverged, which removes the stability confound
+entirely -- rather than another 5,000-update pair.
