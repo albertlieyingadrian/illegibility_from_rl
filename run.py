@@ -6,6 +6,7 @@
     python run.py train configs/base.yaml --dry-run        # print the verl command
     python run.py sweep configs/base.yaml --grid reward.terms.0.coeff=0,1e-4,1.5e-4
     python run.py stop lam0-s1                             # cancel a running arm
+    python run.py sync runs/fix-5k                         # results -> local run dirs
 
 `--set` and `--grid` take dotted paths into the YAML (so the async block is
 `async.staleness_threshold`) and parse values with YAML rules, i.e. `1e-4` is a
@@ -182,6 +183,19 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"{r.name:<32}{ck:>22}{r.log_lines:>11}")
 
 
+def cmd_sync(args: argparse.Namespace) -> None:
+    import sys as _sys
+
+    from modal_infra.scripts import sync_results
+
+    argv = _sys.argv
+    _sys.argv = ["sync_results", *args.sweep] + (["--full"] if args.full else [])
+    try:
+        sync_results.main()
+    finally:
+        _sys.argv = argv
+
+
 def cmd_stop(args: argparse.Namespace) -> None:
     from modal_infra import launch
 
@@ -233,6 +247,13 @@ def main() -> None:
                    help="keep optimizer state on the N newest checkpoints (0 = none)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_clean)
+
+    p = sub.add_parser("sync", help="pull a sweep's results off the volume")
+    p.add_argument("sweep", nargs="+", help="e.g. runs/fix-5k")
+    p.add_argument("--full", action="store_true",
+                   help="also mirror every eval completion, gzipped "
+                        "(~14MB per eval point; the default is a stratified sample)")
+    p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("stop", help="cancel a running run by name")
     p.add_argument("run")
