@@ -149,3 +149,53 @@ what 4,500 updates does to a 1.7B model.
 
 Those are opposite conclusions from the same lambda=1e-4 data, which is the
 whole reason lam0 is in this sweep. It is at update ~3,000.
+
+---
+
+# The control, at last: lambda=0 is ALSO declining
+
+lam0-s2 (the surviving control; lam0-s1 died at ~2,780) against lam1e4-s2, both
+4x16, held out n=2000, SE ~0.011 each so the difference SE is ~0.015:
+
+    upd   lam0-s2 acc  tokens  ansTok    lam1e4-s2 acc  tokens    delta
+    2000        0.744    4314    0.72            0.632    2175   -0.112
+    2500        0.730    4831    0.82            0.694    2855   -0.036
+    3000        0.693    5310    0.11            0.706    3052   +0.013
+
+Two things, and the second is the important one.
+
+## 1. The delta is not stable, and swings sign
+
+-0.112 (7 SE), then -0.036 (2.4 SE), then +0.013 (null). At n=1 per arm per
+point that is run-to-run variance, not a trend. The honest summary through 3,000
+updates is **no consistent accuracy cost**, with a 42% token reduction at the
+last point (3,052 vs 5,310). That extends RUNBOOK 2.6's finding from 1,600 to
+3,000 updates with a matched control, which is the strongest version of the
+headline claim this project has had.
+
+## 2. lambda=0 is eroding too, and its CoT is GROWING
+
+    lambda=0 accuracy   0.744 -> 0.730 -> 0.693     over updates 2,000-3,000
+    lambda=0 tokens     4,314 -> 4,831 -> 5,310
+
+So the decline I attributed to lambda earlier in this file is at least partly
+just what 5,000 updates of RL does to Qwen3-1.7B on this dataset. The control
+loses 0.051 accuracy over the same 1,000 updates in which lambda=1e-4 loses
+nothing (0.632 -> 0.706, i.e. it recovers).
+
+This changes the expected answer at 4,500, where both lambda=1e-4 arms read
+0.614. If lambda=0 continues at roughly -0.05 per 1,000 updates it lands near
+0.62 at 4,500 -- indistinguishable, and compression stays free. That is now the
+more likely outcome than a real cost, and it is the opposite of what I said
+earlier in this file ("the headline claim fails at long horizon"). Reserve
+judgement until the eval lands.
+
+The 5,000 collapse (mini8x8-s1 to 0.184) remains unexplained by this and remains
+n=1.
+
+## Note on the answer segment
+
+lam0-s2's `mean_answer_tokens` goes 0.72 -> 0.82 -> 0.11 across these three
+points, i.e. the control performs the same answer-segment abandonment described
+in RESULT-answer-hack.md, on the same schedule. Another confirmation that the
+hack is driven by `answer_length`, not by lambda.
