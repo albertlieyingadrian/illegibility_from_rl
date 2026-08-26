@@ -122,6 +122,20 @@ def test_degradation_reports_the_score_at_the_trip_not_now(stat):
     assert s["degraded_peak"] > s["degraded_score"]
 
 
+def test_exact_zero_grad_is_dead(monkeypatch):
+    """`x or 1.0` swallows 0.0. lam0-s1's absorbing state reported grad_norm of
+    exactly 0.0 -- not 2e-06 like the other dead arms -- so the fallback made it
+    read as alive for 1,300 updates."""
+    log = "\n".join(
+        f"step:{s} - training/global_step:{2*s}.0 - actor/grad_norm:0.0 - "
+        f"critic/score/mean:0.0 - response_length/mean:8192.0"
+        for s in range(1, 120))
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py"])
+    st_ = arm_status.status(log)
+    assert st_["grad"] == 0.0
+    assert st_["dead"] == 1, "exact-zero grad_norm must count as dead"
+
+
 def test_absorbing_state_is_detected(stat):
     """The gap that let lam0-s1 burn ~520 updates after it died: every other
     check had already latched and been dismissed, so the actual death was

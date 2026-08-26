@@ -101,7 +101,12 @@ def status(text: str) -> dict[str, object]:
     # entered this state at ~2780 -- and because DIVERGING and DEGRADED had
     # already fired and been dismissed, nothing reported the actual death. It
     # burned 8 GPUs for ~520 updates unnoticed.
-    out["dead"] = int(out["upd"] > 100 and (out["grad"] or 1.0) < 0.05)
+    # `(out["grad"] or 1.0)` was the obvious way to write this and it is wrong:
+    # 0.0 is falsy, so an arm whose grad_norm is EXACTLY zero -- the absorbing
+    # state, which is the whole point of this check -- fell back to 1.0 and read
+    # as alive. lam0-s1 sat at exactly 0.0 for 1,300 updates without tripping.
+    _g = out["grad"]
+    out["dead"] = int(out["upd"] > 100 and _g is not None and _g < 0.05)
 
     # Degradation relative to the arm's OWN best, not an absolute threshold:
     # score is structurally lower at higher lambda, so an absolute cut flagged
