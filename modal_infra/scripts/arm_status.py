@@ -59,7 +59,12 @@ def status(text: str) -> dict[str, object]:
         "fatal": (FATAL.search(text) or [""])[0] if FATAL.search(text) else "",
         "done": int(bool(DONE.search(text))),
         "seqagg": int("loss_agg_mode=seq-mean-token-mean" in text),
-        "capped": int("max_penalty" in text),
+        # NOT inferable from the log: the reward spec is written to a separate
+        # JSON file, so "max_penalty" never appears in train.log and this read 0
+        # for every capped arm -- silently disabling the cap assertion, which is
+        # the exact configured-but-never-reached failure that assertion exists
+        # to catch. The watcher reads the arm's config.yaml and passes --capped.
+        "capped": int("--capped" in sys.argv),
     }
     gs = series(rows, "training/global_step")
     out["upd"] = int(gs[-1][1]) if gs else 0

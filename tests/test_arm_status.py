@@ -74,11 +74,25 @@ def test_grad_norm_separates_the_two_failure_shapes(stat):
         assert stat(arm)["grad_max"] < 5, arm
 
 
-def test_uncapped_arms_are_reported_as_uncapped(stat):
-    """main-5k predates max_penalty, so the cap assertion must not apply to it.
-    Firing it on lam1e4-s2 at score_min -2.705 was a false positive."""
-    assert stat("lam1e4-s2")["capped"] == 0
-    assert stat("lam1e4-s1")["smin_all"] < -1.819   # and it really is uncapped
+def test_capped_is_not_guessed_from_the_log(stat, monkeypatch):
+    """`max_penalty` never appears in train.log -- the reward spec goes to a
+    separate JSON file -- so inferring it from the text read 0 for every capped
+    arm and silently disabled the cap assertion. It now comes from a flag the
+    watcher sets after reading the arm's config."""
+    text = load("lam1e4-s2")
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py"])
+    assert arm_status.status(text)["capped"] == 0
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py", "--capped"])
+    assert arm_status.status(text)["capped"] == 1
+
+
+def test_uncapped_breach_is_unmistakable(stat):
+    """The threshold must sit far below the capped floor. A capped arm can
+    legitimately reach ~-1.85, because the length term scales with ACTUAL
+    tokens and those exceed max_response_length (11,810 measured once); the
+    uncapped arms reached -16 to -17.6. -3.0 separates them with room."""
+    for arm in ("lam1e4-s1", "mini8x8-s2", "lam0-s1"):
+        assert stat(arm)["smin_all"] < -3.0, arm
 
 
 def test_update_count_is_read_from_an_unambiguous_field(stat):

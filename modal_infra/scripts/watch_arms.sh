@@ -15,7 +15,7 @@
 cd /root/illegibility_from_rl
 ARMS="${*:-lam1e4-s2 lam0-s1 lam0-s2 mini8x8-s1}"
 STATUS=modal_infra/scripts/arm_status.py
-declare -A SEEN LAST STALL FAIL
+declare -A SEEN LAST STALL FAIL CAPPED
 SEEN_FILE="${WATCH_SEEN_FILE:-/tmp/watch_arms.seen}"
 [ -f "$SEEN_FILE" ] && while read -r k; do SEEN[$k]=1; done < "$SEEN_FILE"
 tick=0
@@ -23,9 +23,19 @@ tick=0
 while true; do
   tick=$((tick+1)); alive=0; beat=""
   for a in $ARMS; do
+    # Whether this arm configures answer_length.max_penalty, read ONCE from the
+    # config on the volume. It is not in train.log.
+    if [ -z "${CAPPED[$a]+x}" ]; then
+      cfg=/tmp/watch_cfg_$a.yaml
+      [ -f "$cfg" ] || timeout 120 modal volume get --force illegibility \
+        "runs/$a/config.yaml" "$cfg" >/dev/null 2>&1
+      if grep -q "max_penalty" "$cfg" 2>/dev/null; then CAPPED[$a]="--capped"
+      elif [ -s "$cfg" ]; then CAPPED[$a]=""
+      fi                      # unreadable config -> retry next poll
+    fi
     S=""
     for try in 1 2; do
-      S=$(python run.py logs "$a" --tail 0 2>/dev/null | python3 "$STATUS" 2>/dev/null)
+      S=$(python run.py logs "$a" --tail 0 2>/dev/null | python3 "$STATUS" ${CAPPED[$a]} 2>/dev/null)
       [ -n "$S" ] && [ "$S" != "empty=1" ] && break
       S=""; sleep 20
     done
@@ -73,8 +83,8 @@ while true; do
     # A relative rule (5-pt mean < 50% of running max) fires on s2 at update
     # 122. seq-agg collapse is caught by grad_max instead, ~37 updates late.
     # Only meaningful where the cap is actually configured.
-    [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -1.9" && \
-      fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all below the -1.819 floor -- answer_length cap is not live"
+    [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -3.0" && \
+      fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all -- answer_length cap is not live (capped floor is ~-1.85; uncapped arms reached -17.4)"
 
     if [ "$f_upd" = "${LAST[$a]}" ]; then
       STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))          # 2 polls rides out a
