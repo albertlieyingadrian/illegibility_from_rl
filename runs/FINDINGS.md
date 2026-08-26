@@ -143,10 +143,23 @@ Not more horizon. Every unresolved item above is seed-limited:
   * does the cap recover the cost (caponly-s2's -0.010 vs uncapped -0.044/-0.069)
   * why does RUNBOOK 2.6 disagree at the same comparison
 
-**3-4 seeds per condition at 2,500 updates.** That is inside the window where no
-arm of any condition has diverged, so it removes the stability confound
-entirely, and eight arms at 2,500 cost less wall clock than the two
-5,000-update arms that produced the ambiguity.
+**3-4 seeds per condition, on a recipe that survives.**
+
+CORRECTION: an earlier version of this file recommended 2,500 updates as "inside
+the window where no arm of any condition has diverged". There is no such window.
+Death points across the 16 arms are 30, 744, 792, 924, 1190, 1444, 2362, 2528,
+2780 -- **7 of 16 are dead by update 2,500 and 4 by update 1,000**. Shortening
+the run does not dodge the stability confound; it only makes it smaller.
+
+Which forces the choice: seeds have to be spent on a recipe that finishes.
+dppo_tv is the only candidate, at 0 divergences in 5 arms (3 at k=23 in
+FIX-STUDY.md where cispo diverged 4 of 4, plus 2 to 5,000 here with max ppo_kl
+of 0.001 -- the floor, no excursion at all).
+
+The cost of that choice is real and needs stating: dppo_tv reads ~0.04 below
+caponly, which is at the EDGE of the 0.03 noise floor, and it changes the loss,
+so nothing measured under cispo -- including RUNBOOK 2.6's lambda ladder -- is
+directly comparable to anything measured under it.
 
 Before that, two reward-side questions are worth deciding, because both change
 what is being measured:
