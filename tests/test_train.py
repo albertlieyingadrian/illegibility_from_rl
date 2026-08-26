@@ -4,6 +4,7 @@ Only the parts that run without Modal: checkpoint discovery, eval-path
 resolution, and the resource layout the launcher sizes containers from.
 """
 
+import json
 from pathlib import Path
 
 from modal_infra import config, paths, train
@@ -89,8 +90,17 @@ def test_digest_survives_an_empty_step():
     assert "no rollouts" in train._digest_line([], 7, 1000)
 
 
-def _mk_ckpt(root, run, step):
-    (root / run / f"global_step_{step}" / "actor").mkdir(parents=True, exist_ok=True)
+def _mk_ckpt(root, run, step, world=2, complete=True):
+    """A checkpoint as the eval watcher must see it: verl creates the directory
+    and only then writes ~13.8GB of shards, so a bare directory means NOT READY.
+    `complete=False` reproduces that window."""
+    d = root / run / f"global_step_{step}" / "actor"
+    d.mkdir(parents=True, exist_ok=True)
+    if complete:
+        (d / "fsdp_config.json").write_text(json.dumps({"world_size": world}))
+        for r in range(world):
+            (d / f"model_world_size_{world}_rank_{r}.pt").write_bytes(b"m")
+    return d
 
 
 def test_eval_sweep_spawns_once_per_checkpoint(tmp_path, monkeypatch):
@@ -478,3 +488,54 @@ def test_prune_never_leaves_zero_resumable_checkpoints(tmp_path, monkeypatch):
         kept = _optim_steps(tmp_path, run)
         assert kept, f"{run}: pruned every optimizer, run is unresumable"
         assert max(kept) == n * 100, f"{run}: newest checkpoint lost its optimizer"
+
+
+# --- eval spawn race -------------------------------------------------------
+# `_saved_steps` sees global_step_<N> when the DIRECTORY appears; verl then
+# spends ~34s writing shards into it. Spawning eval in that window merges a
+# partial checkpoint and model_merger exits 1. Cost, measured: 4 of 7 eval
+# points lost on lam0-s2, silently, including the update-3500 control point.
+
+def test_partial_checkpoint_is_not_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    _mk_ckpt(tmp_path, "r", 100, complete=False)
+    assert train._checkpoint_complete("r", 100) is False
+
+    d = _mk_ckpt(tmp_path, "r", 100)
+    (d / "model_world_size_2_rank_1.pt").unlink()      # one shard still to come
+    assert train._checkpoint_complete("r", 100) is False
+
+    _mk_ckpt(tmp_path, "r", 100)
+    assert train._checkpoint_complete("r", 100) is True
+
+
+def test_incomplete_checkpoint_is_retried_not_dropped(tmp_path, monkeypatch):
+    """It must NOT be marked seen while incomplete, or the eval point is lost
+    for good rather than merely delayed until the next sweep."""
+    from modal_infra import config
+
+    monkeypatch.setattr(paths, "RUNS", str(tmp_path))
+    monkeypatch.setattr(train.checkpoints, "commit", lambda: None)
+    monkeypatch.setattr(train, "log", lambda m: None)
+    spawned = []
+
+    class FakeFn:
+        def spawn(self, **kw):
+            spawned.append(kw["step"])
+            return type("C", (), {"object_id": "fc-x"})()
+
+    monkeypatch.setattr(train.modal.Function, "from_name",
+                        staticmethod(lambda *a, **k: FakeFn()))
+    cfg = config.load(ROOT / "modal_infra/configs/base.yaml",
+                      {"eval.every_steps": "200"})
+    version = 200 // cfg.updates_per_version
+
+    _mk_ckpt(tmp_path, "r", version, complete=False)
+    seen: set = set()
+    train._eval_sweep(cfg, "r", None, seen)
+    assert spawned == [], "must not evaluate a half-written checkpoint"
+    assert version not in seen, "must stay eligible for the next sweep"
+
+    _mk_ckpt(tmp_path, "r", version)
+    train._eval_sweep(cfg, "r", None, seen)
+    assert spawned == [version] and version in seen

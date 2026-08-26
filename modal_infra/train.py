@@ -138,8 +138,32 @@ def _saved_steps(run_name: str) -> set[int]:
     return out
 
 
+def _checkpoint_complete(run_name: str, version: int) -> bool:
+    """Has verl FINISHED writing this checkpoint?
+
+    `_saved_steps` sees `global_step_<N>` the moment the DIRECTORY exists, and
+    verl then spends ~34s writing 13.8GB of shards into it. Spawning an eval in
+    that window merges a half-written checkpoint and `verl.model_merger` exits
+    1, which `_eval_sweep` neither awaits nor reports -- so the eval point is
+    lost silently. Measured on lam0-s2: 4 of 7 evals lost this way, including
+    the update-3500 control point.
+
+    Completeness = fsdp_config.json present (verl writes it with the shards) and
+    every model shard for the world size it declares.
+    """
+    actor = paths.checkpoint_dir(run_name, version)
+    try:
+        with open(os.path.join(actor, "fsdp_config.json")) as f:
+            world = int(json.load(f)["world_size"])
+    except (OSError, ValueError, KeyError):
+        return False
+    return all(
+        os.path.exists(os.path.join(actor, f"model_world_size_{world}_rank_{r}.pt"))
+        for r in range(world))
+
+
 def _eval_sweep(cfg: RunConfig, run_name: str, eval_dir: str | None,
-                seen: set[int]) -> None:
+                seen: set[int], pending: dict | None = None) -> None:
     """One pass: spawn eval for every new checkpoint on the eval cadence.
 
     Spawned, never awaited: the trainer must not block on evaluation. A failure
@@ -150,11 +174,15 @@ def _eval_sweep(cfg: RunConfig, run_name: str, eval_dir: str | None,
     # see RunConfig.updates_per_version. Gate and label in updates so two arms
     # with different require_batches are evaluated at comparable points; spawn
     # with the version, which is what names the directory on the volume.
+    pending = {} if pending is None else pending
     for version in sorted(_saved_steps(run_name) - seen):
-        seen.add(version)
         updates = version * cfg.updates_per_version
         if updates % cfg.eval.every_steps:
+            seen.add(version)          # never on the cadence; stop looking
             continue
+        if not _checkpoint_complete(run_name, version):
+            continue                   # still being written; retry next sweep
+        seen.add(version)
         try:
             checkpoints.commit()   # eval reads the volume; make it visible
             fn = modal.Function.from_name(APP_NAME, "eval_checkpoint")
@@ -163,16 +191,30 @@ def _eval_sweep(cfg: RunConfig, run_name: str, eval_dir: str | None,
                             data_dir=eval_dir)
             log(f"[eval] update {updates} (global_step_{version}) "
                 f"-> {call.object_id}")
+            pending[version] = call
         except Exception as e:
             log(f"[eval] could not launch global_step_{version}: {e!r}")
+
+    # Spawned-and-forgotten is how 4 eval points went missing unnoticed. Poll
+    # what we launched; a failure is logged so the watcher can surface it.
+    for version, call in list(pending.items()):
+        try:
+            call.get(timeout=0)
+        except TimeoutError:
+            continue                   # still running
+        except Exception as e:
+            log(f"[eval] FAILED global_step_{version}: {type(e).__name__}: "
+                f"{str(e)[:200]}")
+        pending.pop(version, None)
 
 
 def _eval_watcher(cfg: RunConfig, run_name: str, eval_dir: str | None,
                   seen: set[int], stop: threading.Event) -> None:
     log(f"[eval] watching {paths.run_dir(run_name)}; already present: "
         f"{sorted(seen) or 'none'}")
+    pending: dict = {}
     while not stop.wait(WATCH_EVERY_S):
-        _eval_sweep(cfg, run_name, eval_dir, seen)
+        _eval_sweep(cfg, run_name, eval_dir, seen, pending)
 
 
 DIGEST_EVERY_S = 120
