@@ -247,3 +247,66 @@ What settles it is more control seeds, not more horizon. A cheap, decisive run
 is 3-4 lambda=0 seeds and 3-4 lambda=1e-4 seeds to 2,500 updates -- inside the
 window where nothing has ever diverged, which removes the stability confound
 entirely -- rather than another 5,000-update pair.
+
+
+---
+
+# Complete control trajectory: lambda=0 does NOT degrade, lambda=1e-4 does
+
+All eight control points recovered (the four the eval race ate are re-run from
+their checkpoints). Held out n=2000, eval SE ~0.011.
+
+    upd   lam0-s2   tok  |  lam1e4-s2   tok   delta  |  mini8x8   tok   delta
+     500    0.716  5015  |     0.717   3409  +0.001  |   0.562   1976  -0.154
+    1000    0.736  5064  |     0.691   2706  -0.045  |       -      -       -
+    1500    0.743  4935  |     0.688   2408  -0.055  |       -      -       -
+    2000    0.744  4314  |     0.632   2175  -0.112  |   0.713   2947  -0.031
+    2500    0.730  4831  |     0.694   2855  -0.036  |   0.739   2760  +0.009
+    3000    0.693  5310  |     0.706   3052  +0.013  |   0.653   2103  -0.039
+    3500    0.734  4716  |         -      -       -  |   0.612   1842  -0.122
+    4000    0.719  5212  |     0.673   2678  -0.046  |   0.655   3213  -0.064
+    4500       -     -   |     0.614   2725       -  |   0.612   3437       -
+    5000       -     -   |         -      -       -  |   0.184    455       -
+
+## 1. The control is flat across 4,000 updates
+
+mean 0.727, sd **0.016** against an eval SE of 0.011, tokens ~4,925 throughout.
+lambda=0 shows no degradation at all over the horizon where both lambda arms
+decline. So the earlier hypothesis that the decline is "just what 5,000 updates
+of RL does to a 1.7B model" is dead: the control had every opportunity to show
+it and did not.
+
+That also retires my two previous readings of this comparison in one go. It is
+not "the headline fails at long horizon because of RL", and it is not
+"compression stays free". There is a lambda-specific effect.
+
+## 2. The effect is about -0.05 accuracy for ~45% fewer tokens
+
+    lam1e4-s2   mean delta -0.040  sd 0.038   5 of 7 negative
+    mini8x8-s1  mean delta -0.067  sd 0.055   5 of 6 negative
+    pooled      mean delta -0.052  n=13
+
+The naive SE of that pooled mean is 0.013, i.e. 4 sigma -- but that treats 13
+points from 3 runs as 13 independent observations, which they are not. Points
+within an arm share a seed and a trajectory. Taking each ARM's mean as the unit
+gives -0.040 and -0.067, n=2, and no useful interval.
+
+So: the SIGN is well supported (10 of 13 points, both arm means, and the control
+is flat so there is no drift to explain it away). The SIZE, ~0.05, rests on two
+treatment arms against one control arm.
+
+RUNBOOK 2.6 measured 0.724 vs 0.720 at step 1600 and called it zero cost. At
+1,500 here it is 0.688 vs 0.743. Same direction of comparison, opposite verdict,
+so either the earlier measurement or this one is seed-limited -- and both are.
+
+## 3. The 5,000 collapse is separate
+
+mini8x8-s1's 0.184 at 5,000 is a different phenomenon from the steady ~0.05
+offset, arrives 1,000 updates later, and is n=1.
+
+## What to run
+
+Not more horizon. The whole picture above is limited by having ONE control seed,
+and no amount of extra updates fixes that. 3-4 seeds per condition to 2,500
+updates -- inside the window where no arm has ever diverged -- would give a real
+interval on the -0.05 and settle the project's headline claim properly.
