@@ -1,0 +1,252 @@
+# FIX-5K. 4 conditions x 2 seeds. Follows runs/main-5k/POSTMORTEM.md.
+#
+# THE FAILURE BEING FIXED. Three parts, with different fixes:
+#   TRIGGER     actor/ppo_kl runs away on its own over ~10 updates, with normal
+#               rewards and normal advantages, before anything else moves. cispo
+#               has no trust region, so nothing restores a growing ratio.
+#   WHY lam>0   the length penalty raises grad_norm 1.7x at fixed lr (0.17 ->
+#               0.32), so each update displaces the policy further and the
+#               runaway becomes reachable at k=2. Most of that is token-mean:
+#               compressing 4700 -> 2750 tokens halves TOKENS per update, and
+#               token-mean's effective sample size is the token count.
+#   ACCELERANT  answer_length at 2e-3 bottoms out at -16.38 against a correctness
+#               signal of 1.0. Unnormalised (Dr. GRPO) and, under token-mean, also
+#               the heaviest sequence in the batch. grad_norm 288 in 3 updates.
+#
+# ALL FOUR ARMS CARRY THE CAP. base.yaml now sets answer_length.max_penalty: 1.0,
+# so the reward floor is -1.82 rather than -17.20. That is a bug fix, not a
+# condition -- a CORRECT answer scored -12.69 at lam1e4-s1 update 923 -- and it is
+# identical below 500 answer-tokens, which is the only regime RUNBOOK 2.5 measured
+# (observed max answer_tokens outside the blowup, over 22 dumps spanning updates
+# 100-918 on both lam1e4 seeds: 7-17).
+#
+# CONDITIONS
+#   caponly   THE CONTROL, and the reason the other three are interpretable.
+#             Identical to main-5k/lam1e4 except the cap. If the accelerant was
+#             the whole story this alone survives 5,000, and dppo_tv's ~0.09
+#             accuracy is not a price worth paying. main-5k gives it a matched
+#             uncapped comparison already at 1 of 2 seeds surviving.
+#   dppotv    Attacks the TRIGGER. cispo plus a hard 0/1 mask on per-token TV
+#             divergence (arXiv 2602.04879); the clip fields are REPURPOSED as
+#             divergence thresholds in probability units, hence 0.15/0.15 and
+#             clip_ratio_c=10000, which is verl's reference script and what
+#             FIX-STUDY.md measured. It removed the staleness ceiling entirely at
+#             240 updates (0/3 divergences at k=23, where cispo was 4/4) and cost
+#             ~0.09 accuracy. Never run past 240, and 2602.04879's own claim is
+#             that unconstrained methods diverge eventually, not immediately.
+#   seqagg    Attacks WHY lam>0. seq-mean-token-mean makes the effective batch the
+#             PROMPT count, so compression stops shrinking it. Non-standard --
+#             token-mean is verl's default and DAPO argues for it -- but on THIS
+#             model the evidence points the other way: Balanced Aggregation
+#             (arXiv 2605.04077) trains Qwen3-1.7B at 8192 max response in verl,
+#             G=16, lr 1e-6, clip 0.2/0.28, and reports last-step Acc@8 of
+#             seq 0.4481 / token 0.4360 (DAPO-17k) and 0.4614 / 0.4349 (Polaris),
+#             with peak a wash -- the gap is in LATE degradation. Tricks or Traps
+#             (arXiv 2508.08221) Takeaway 7 splits it base vs aligned, and
+#             Qwen3-1.7B with enable_thinking is aligned.
+#             CAVEAT: BA attributes token-agg's weakness to sign-length coupling,
+#             and that does NOT reproduce here -- measured T-/T+ is 1.34 at
+#             lambda=0 and 1.36 at lambda=1e-4, because "wrong answers are longer"
+#             already dominates. Expect 1-3 points, not a fix.
+#   mini16    Attacks WHY lam>0 directly, and one other thing. 16 prompts x 16
+#             generations = 256 completions per update against 64. k is UNCHANGED
+#             at 2, because C = mini * require_batches * (staleness+1) * trigger
+#             scales with mini and k = C/mini - 1; C goes 12 -> 48, still under
+#             verl's hardcoded n_replicas*16 = 96.
+#             The other thing: partial rollout. `partial_rollout: true` is already
+#             on and verl's implementation IS PipelineRL-shaped (on abort it
+#             re-issues generate(prompt + tokens_so_far) and continues under the
+#             NEW weights), but partial_ratio is 0.039-0.062 -- 95% of completions
+#             are single-version -- because the rollouter pauses whenever
+#             staleness_samples >= C = 12. C=48 puts 4x as much generation in
+#             flight, so far more sequences should straddle a sync.
+#             WATCH fully_async/partial/partial_ratio. If it does not rise, the
+#             PipelineRL reading in POSTMORTEM.md section 5 is wrong.
+#
+# 2,000 UPDATES, NOT 5,000, for mini16 -- and that is not a shorter run. 2,000 x
+# 256 = 512,000 completions against 5,000 x 64 = 320,000, so it sees MORE data.
+# Updates are not the currency when the batch changes; ScaleRL's claim is that
+# the asymptote is set by batch size.
+#
+# BUDGET. 8 arms x 8 H200 = 64 GPUs, on top of the 32 still running for main-5k's
+# four survivors. The three 5k arms are ~17.6h at 284 upd/h. mini16 is the
+# unknown: trainer/idle_ratio is 0.39-0.46 and rollouter/idle_ratio 0.00-0.13, so
+# generation is the bottleneck and 4x the batch is NOT free -- but it is not 4x
+# either, since in-flight generation rises with C (12 prompts across 6 vLLM
+# replicas is 2 prompts per replica today). It may cross the 24h timeout;
+# max_retries is 10 and resume is verified, so that costs at most save_freq.
+#
+# WHAT TO WATCH. actor/ppo_kl is still the only leading indicator -- floor ~0.001,
+# PPO_KL_ALARM warns above 0.01, and it led both main-5k divergences by 20-28
+# updates. Reward is LAGGING, entropy is not predictive, and the escape hatch is a
+# SYMPTOM: answer_tokens stayed at 7-17 until 4 updates AFTER the runaway began.
+# Also watch critic/score/min -- with the cap it must never go below -1.83.
+#
+# Generated by fix-5k/sweep.py -- edit that, not this.
+# Arm: caponly-s1
+# Standalone: a full copy of base.yaml with this arm's overrides applied.
+# It will NOT pick up later changes to that file.
+#
+# Overrides: train.updates=5000, train.save_freq=250, eval.every_steps=500, train.seed=1
+
+# The recipe, as measured over sweeps 1-26. See RUNBOOK.md.
+# Other configs `extends: base.yaml` and override only what they change.
+#
+# Headline with these settings: 37% shorter CoT at zero accuracy cost
+# (held out, n=2000: 0.724 vs lambda=0's 0.720; 2,886 vs 4,553 tokens).
+
+model:
+  path: Qwen/Qwen3-1.7B
+  enable_thinking: true
+  gradient_checkpointing: true
+  activation_offload: false
+  fsdp_offload_policy: false
+
+data:
+  train_file: datasets/olympiads_int_v2/train.jsonl
+  max_prompt_tokens: 1024
+  system_prompt:
+  system_prompt_file:
+
+rollout:
+  n_generations: 16
+  temperature: 1.0
+  top_p: 1.0
+  max_response_length: 8192
+  gpu_memory_utilization: 0.8
+  tensor_parallel_size: 1
+
+actor:
+  lr: 1.0e-6
+  # THE batch size: verl collects ppo_mini_batch_size * async.require_batches
+  # prompts per optimizer update (4 prompts = 64 completions here). Entangled
+  # with clip_ratio_high -- see config.py.
+  ppo_mini_batch_size: 4
+  clip_ratio_low: 0.2
+  clip_ratio_high: 0.28
+  loss_mode: cispo
+  norm_adv_by_std_in_grpo: false
+  entropy_coeff: 0.0
+  calculate_entropy: true
+  use_kl_loss: false
+  ppo_max_token_len_per_gpu: 32768
+  use_dynamic_bsz: true
+  # verl's default, stated explicitly. Every measured result used this.
+  # seq-mean-token-mean is the prompt-level alternative; see config.py.
+  loss_agg_mode: token-mean
+
+reward:
+  scorer: boxed_int
+  terms:
+    # lambda: the compression lever. Flat accuracy from 0 to 1e-4, cliff at 1.5e-4.
+    # Sweep it as `--grid reward.terms.length.coeff=0,1e-4,1.5e-4`.
+  - name: length
+    type: token_length
+    field: response
+    coeff: 1.0e-4
+    # Closes the structural escape hatch from a per-token CoT penalty: without
+    # it the model empties <think> and moves the exposition into the reply
+    # (measured: empty think in 256/256 rollouts by step 295).
+  - name: answer_length
+    type: token_length
+    field: answer
+    coeff: 2.0e-3
+      # Uncapped this bottoms out at -16.38, i.e. 16x the correctness signal.
+      # It fired in 6 of 8 main-5k arms and, on an already-drifting policy, took
+      # grad_norm to 288 in three updates. Capped it is identical below 500
+      # answer-tokens -- the regime RUNBOOK 2.5 actually measured -- and flat
+      # above, so the reward floor is -1.82 rather than -17.20.
+    max_penalty: 1.0
+  num_workers: 8
+
+# Rollout concurrency, C = ppo_mini_batch_size * require_batches
+# * (staleness+1) * trigger_parameter_sync_step, capped at a hardcoded
+# n_replicas*16 = 96. The trainer consumes ppo_mini_batch_size prompts per
+# update, so max sample age in updates is k = C/mini - 1.
+#
+# Settled at C=12, k=2 (runs/SWEEP-async.md, T4-STUDY.md, SPEED-SUBSET.md,
+# BATCH-SHAPE.md): 280-284 upd/h against 122 at the old trigger=1, and the best
+# held-out accuracy of anything measured (0.706/0.734 at 480 updates).
+#
+# trigger_parameter_sync_step is COLLECTIONS PER SYNC, so higher means syncing
+# LESS often. It is the cheap way to buy concurrency: at fixed k, syncing half
+# as often was worth 1.34x, because verl aborts in-flight requests on sync,
+# wipes the prefix cache and re-prefills prompt+partial, plus a hardcoded 1s
+# sleep per interrupted request.
+#
+# DO NOT RAISE IT TO 4. That is C=24, k=5, and it diverged 2 of 3 seeds, at
+# updates 284 and 372 -- after the point a 240-update run would have stopped
+# looking. Divergence by k: k<=2 is 1/14, k=5 is 2/3, k=23 is 4/4. cispo has no
+# trust region (the importance weight is clamped into [1-low, 1+high] and never
+# zeroed), so once the ratio starts growing nothing restores it. Watch
+# actor/ppo_kl -- PPO_KL_ALARM in train.py warns above 0.01, though at k=5 it
+# led grad_norm by only 4-8 updates.
+async:
+  staleness_threshold: 0.5
+  trigger_parameter_sync_step: 2
+  partial_rollout: true
+  require_batches: 1
+
+resources:
+  gpu: H200
+  # GPUs per Modal container (hard cap 8). The number of containers is derived
+  # as total GPUs / gpus_per_node; with the values below that is 1.
+  gpus_per_node: 8
+  rollout_nodes: 1
+  rollout_gpus: 6
+  train_nodes: 1
+  train_gpus: 2
+  cpu: 48
+  memory_mb: 262144
+  timeout_hours: 24
+
+train:
+  # Optimizer updates (what verl prints as `step:` and what the RUNBOOK quotes).
+  updates: 5000
+  save_freq: 250
+  # Optimizer state is now INCLUDED. Weights-only was fine for a run that never
+  # restarts, but Modal caps function timeout at 24h and preempts all GPU
+  # functions by default with no opt-out, so anything long enough to matter WILL
+  # restart -- and a resume without optimizer state silently zeroes Adam's
+  # moments, injecting a ~1000-step warmup transient every time.
+  #
+  # Verified end to end by kill-and-relaunch: "Setting global step to 41" after a
+  # checkpoint at param version 20 with trigger 2, with model + optimizer +
+  # lr_scheduler + rng restored on both ranks and no discontinuity across the
+  # seam (grad_norm 0.157/0.171/0.185 -> 0.163/0.232/0.217).
+  #
+  # Measured 13.8GB per checkpoint against 3.4GB of weights; the write costs
+  # ~34s against 6.8s, i.e. +1.8% wall clock at save_freq 120.
+  save_contents:
+  - model
+  - optimizer
+  - extra
+  # Keep optimizer shards on the newest 2 checkpoints only -- every older one is
+  # dead weight the moment a newer lands. 1428GB -> 314GB over a 10k-update run
+  # at save_freq 120, at ~0% cost (a volume delete is a metadata op, 1.5s for a
+  # 1.7GB shard, run off the training path). 2 rather than 1 so there is always
+  # an older checkpoint to roll BACK to: divergences here only became visible
+  # ~20 updates after they started.
+  keep_optimizer_states: 2
+  dump_rollouts: true
+  resume: auto
+  # Retries of the whole function; resume=auto means a retry costs at most
+  # save_freq updates. Covers the vLLM startup port race, the 24h timeout, and
+  # preemption. Retries DO fire on a timeout, each with a fresh clock (verified).
+  # 10 rather than 3 because a 10k-update run is ~35h, i.e. at least two
+  # containers, with preemptions stacking on top. Safe to set high: each retry
+  # resumes from the last checkpoint, so retries make progress rather than
+  # repeating work.
+  max_retries: 10
+
+  seed: 1
+eval:
+  enabled: true
+  eval_file: datasets/olympiads_int_v2/val.jsonl
+  every_steps: 500
+  n_samples: 4
+  temperature: 1.0
+  max_tokens: 8192
+  gpu: H200:1
+
+verl_overrides: []

@@ -1,0 +1,17 @@
+{
+  "run": "mini8x8-s1",
+  "step": 1750,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.6115,
+  "cond_acc": 0.6118059029514757,
+  "trunc": 0.0005,
+  "mean_tokens": 1842.2725,
+  "mean_think_tokens": 1841.241,
+  "mean_answer_tokens": 0.007,
+  "mean_reward": 0.42736109999999994,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

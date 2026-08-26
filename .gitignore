@@ -223,6 +223,21 @@ runs/**
 !runs/*.md
 !runs/*/config.yaml
 !runs/*/*.md
+# Sweeps nest one level deeper (runs/<sweep>/<arm>/), and the rules above were
+# written for the flat layout, so 16 of 17 arm configs were silently untracked
+# -- exactly the failure the note above warns about. Directories need their own
+# negation or git will not descend into them to find the files.
+!runs/*/*/
+!runs/*/*/config.yaml
+# The held-out numbers every RESULT-*.md quotes. A few KB each, and without them
+# the writeups cite figures that exist nowhere in the repo.
+!runs/*/evals.csv
+!runs/*/*/eval/
+!runs/*/*/eval/*_summary.json
+!runs/*/*/meta.json
+# Deliberately still ignored, both regenerable with `run.py sync <sweep>`:
+#   metrics.csv          6.4MB, distilled from train.log
+#   eval/*_sample.jsonl  25MB of model completions
 
 # built prompt datasets (regenerate with modal_infra/scripts/)
 datasets/

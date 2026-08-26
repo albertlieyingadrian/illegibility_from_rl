@@ -1,0 +1,17 @@
+{
+  "run": "caponly-s1",
+  "step": 500,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.65,
+  "cond_acc": 0.6585612968591692,
+  "trunc": 0.013,
+  "mean_tokens": 2097.071,
+  "mean_think_tokens": 2094.1515,
+  "mean_answer_tokens": 1.731,
+  "mean_reward": 0.43693295,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

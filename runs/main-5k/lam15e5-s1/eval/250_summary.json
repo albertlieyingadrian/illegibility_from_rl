@@ -1,0 +1,17 @@
+{
+  "run": "lam15e5-s1",
+  "step": 250,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.443,
+  "cond_acc": 0.44344344344344344,
+  "trunc": 0.001,
+  "mean_tokens": 1369.5425,
+  "mean_think_tokens": 1359.359,
+  "mean_answer_tokens": 8.157,
+  "mean_reward": 0.22140875,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

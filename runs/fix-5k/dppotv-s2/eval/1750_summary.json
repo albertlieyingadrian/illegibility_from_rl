@@ -1,0 +1,17 @@
+{
+  "run": "dppotv-s2",
+  "step": 1750,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.631,
+  "cond_acc": 0.658320292123109,
+  "trunc": 0.0415,
+  "mean_tokens": 2658.941,
+  "mean_think_tokens": 2649.248,
+  "mean_answer_tokens": 7.751,
+  "mean_reward": 0.34970225,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

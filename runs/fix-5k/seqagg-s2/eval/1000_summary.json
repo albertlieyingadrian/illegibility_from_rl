@@ -1,0 +1,17 @@
+{
+  "run": "seqagg-s2",
+  "step": 1000,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.649,
+  "cond_acc": 0.669417225373904,
+  "trunc": 0.0305,
+  "mean_tokens": 2133.0635,
+  "mean_think_tokens": 2123.465,
+  "mean_answer_tokens": 7.6465,
+  "mean_reward": 0.4204989,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

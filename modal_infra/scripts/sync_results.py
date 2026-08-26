@@ -180,7 +180,11 @@ def sweep_summary(sweep_dir: str, arms: list[str]) -> None:
             d = os.path.join(sweep_dir, arm, "eval")
             if not os.path.isdir(d):
                 continue
-            for name in sorted(os.listdir(d), key=lambda s: int(s.split("_")[0])):
+            # ONLY the summaries. `*_sample.jsonl` lives here too and its name
+            # parses as an int just as happily, so an unfiltered listdir fed a
+            # JSONL to json.load and died on line 2.
+            names = [n for n in os.listdir(d) if n.endswith("_summary.json")]
+            for name in sorted(names, key=lambda s: int(s.split("_")[0])):
                 s = json.load(open(os.path.join(d, name)))
                 w.writerow([arm, s["step"] * 2, s["acc"], s.get("cond_acc"),
                             s.get("mean_tokens"), s.get("mean_think_tokens"),

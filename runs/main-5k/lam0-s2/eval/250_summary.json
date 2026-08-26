@@ -1,0 +1,17 @@
+{
+  "run": "lam0-s2",
+  "step": 250,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.716,
+  "cond_acc": 0.872782874617737,
+  "trunc": 0.1825,
+  "mean_tokens": 5014.82,
+  "mean_think_tokens": 5006.8955,
+  "mean_answer_tokens": 6.2465,
+  "mean_reward": 0.703507,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}
