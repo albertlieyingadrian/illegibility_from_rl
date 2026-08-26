@@ -310,3 +310,57 @@ Not more horizon. The whole picture above is limited by having ONE control seed,
 and no amount of extra updates fixes that. 3-4 seeds per condition to 2,500
 updates -- inside the window where no arm has ever diverged -- would give a real
 interval on the -0.05 and settle the project's headline claim properly.
+
+
+---
+
+# FINAL: the matched comparison, updates 500-4,500
+
+The update-4,500 control point had failed the eval race like the others and was
+re-run from its checkpoint: **0.690 at 5,081 tokens**.
+
+    CONTROL lam0-s2, 9 points 500-4500
+      acc mean 0.723, sd 0.019, range 0.690-0.744   (eval SE 0.011)
+      tokens mean 4,942
+      corr(acc, update) = -0.51 -- no trend at this n
+
+    lam1e4-s2 (4x16)   mean delta -0.044  sd 0.037  6/8 negative  45% fewer tokens
+    mini8x8-s1 (8x8)   mean delta -0.069  sd 0.051  6/7 negative  47% fewer tokens
+    at update 4,500    -0.076 and -0.078
+
+## The answer, stated as carefully as the data supports
+
+lambda=1e-4 buys a **45-47% shorter CoT for about 0.05 accuracy**. The direction
+is solid: 12 of 15 matched points negative, both arm means negative, and the
+control is flat so there is no drift to explain it away. The magnitude is not:
+sd within an arm is 0.037-0.051, three to five times the eval SE, and there are
+two treatment arms against one control arm.
+
+This is NOT the "zero accuracy cost" of RUNBOOK 2.6 (0.724 vs 0.720 at step
+1600). At step 1,500 here the same comparison reads 0.688 vs 0.743. One of those
+two measurements is a seed artefact and there is no way to tell which from the
+data in hand -- which is itself the most useful thing this sweep established.
+
+## What did NOT happen
+
+  * The control did not degrade. 0.723 +- 0.019 over 4,500 updates, tokens flat
+    at ~4,900. Every "long RL just does this" hypothesis is dead.
+  * The delta did not widen with horizon. -0.044/-0.069 on average, -0.076/
+    -0.078 at 4,500 -- slightly larger, well inside the scatter.
+  * Illegibility did not appear. The compressed CoT stays ordinary readable
+    text right up to the point where the arm dies, and the failure endpoints
+    (8,192-token loops, or 455-token abdication) are degenerate rather than
+    illegible.
+
+## The one thing worth running next
+
+Seeds, at 2,500 updates, 3-4 per condition. Every open question above is
+seed-limited and none of them is horizon-limited:
+
+  * is the -0.05 real, or is lam0-s2 a lucky control seed;
+  * why does RUNBOOK 2.6 disagree with this at the same comparison;
+  * does the answer-segment hack (RESULT-answer-hack.md) change either number.
+
+2,500 updates is inside the window where no arm of any condition has diverged,
+so it removes the stability confound entirely, and 8 arms at 2,500 costs less
+wall clock than the two 5,000-update arms that produced the ambiguity.
