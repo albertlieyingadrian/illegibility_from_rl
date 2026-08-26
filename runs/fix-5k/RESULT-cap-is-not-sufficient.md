@@ -96,3 +96,51 @@ cleanly though: 2.1x more completions per hour at trainer_idle 0.024 vs 0.484.
     seqagg      1 dead (30), 1 clean at 1244
     mini16      1 dead (792), 1 running at 497
     lam0        2 running at ~3100-3200, the control the sweep needs
+
+
+---
+
+# mini16-s2 diverging too: the bigger batch is 2 of 2
+
+    upd    len  trunc    grad   ppo_kl   score    smin  advmin
+   1434   2080  0.012   0.458  0.01325   0.566  -1.819   -1.25   <- alarm
+   1436   2660  0.068   1.587  0.04499   0.422  -1.819   -1.55
+   1438   2540  0.074   2.078  0.08802   0.403  -1.819   -1.62
+   1440   3972  0.346   1.227  0.07040  -0.121  -1.819   -1.59
+   1444   5004  0.539  12.860  0.10742  -0.326  -1.819   -1.63
+
+Whole run: worst score/min **-1.819**, worst advantage **-1.89**, so once again
+the cap held perfectly and the trigger killed it anyway. Third arm to do this
+(caponly-s1, lam0-s1, mini16-s2), on top of the two uncapped ones.
+
+## The bigger batch is not more stable per UPDATE, but is per SAMPLE
+
+Death points, in both currencies:
+
+    arm           compl/upd   died @ upd   died @ completions
+    mini8x8-s2           64          744               47,616
+    lam1e4-s1            64          924               59,136
+    caponly-s1           64        1,190               76,160
+    mini16-s1           256          792              202,752
+    mini16-s2           256        1,444              369,664
+
+Measured in updates the mini16 arms are unremarkable -- 792 and 1,444 against
+744-1,190 for the small-batch arms. Measured in DATA they last 3-8x longer.
+
+That reconciles the result with ScaleRL's "larger batches reliably improve the
+asymptote": the batch does buy stability, just per sample rather than per
+update, and an optimizer update is not the unit the failure is counted in. It
+also means the mini16 condition as specified -- 2,000 updates -- was never going
+to demonstrate the benefit, because 2,000 updates at 256 completions is far past
+where the small-batch arms die in data terms and only ~1.7x their update count.
+
+## fix-5k standing
+
+    caponly   1 diverged (1190), 1 clean at 3303
+    dppotv    2 clean at 3423 / 3215, max ppo_kl 0.001, no excursion at all
+    seqagg    1 dead (30), 1 clean at 3169
+    mini16    1 dead (792), 1 diverging (1444)
+
+Four conditions, and only dppo_tv has both seeds clean. It is also the only one
+of the four that attacks the trigger rather than the reward or the batch, which
+is now the only mechanism any arm has died of.
