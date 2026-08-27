@@ -10,6 +10,42 @@ every number below.
 
 ---
 
+## Usable arms, all 16
+
+"Reached 5,000" is not the same as "worked": two arms finished and were dead on
+arrival. Usable = never diverged AND ended within reach of the control's ~0.72.
+
+    condition   seeds usable   what happened
+    dppotv             2 / 2   both clean to 5,000, max ppo_kl 0.001
+    lam0               1 / 2   s1 died 2780
+    caponly            1 / 2   s1 died 1190
+    seqagg             1 / 2   s1 collapsed at 30
+    lam1e4             0 / 2   s1 died 924; s2 FINISHED AT 0.080 / 475 tokens
+    mini8x8            0 / 2   s2 died 744; s1 FINISHED AT 0.184 / 455 tokens
+    lam15e5            0 / 2   both died ~2,400
+    mini16             0 / 2   died 792 and 1444
+
+**In 4 of 8 conditions the two seeds disagreed** -- identical config, one dead
+one not. That, more than any treatment effect measured here, is the finding.
+
+### The uncapped arms collapse at the end; the capped ones do not
+
+lam1e4-s2 read 0.614 at update 4,500 and **0.080 at 5,000** (tokens 2,725 ->
+475). mini8x8-s1 read 0.612 then **0.184** (3,437 -> 455). Both uncapped, both
+lambda=1e-4, both in the same 500-update window, and neither is a divergence --
+grad_norm stayed near 1 and ppo_kl never moved. It is the compression collapse
+running to completion.
+
+Every capped arm that avoided divergence ended healthy instead:
+
+    caponly-s2  0.633 / 2796      dppotv-s1  0.618 / 2687
+    dppotv-s2   0.604 / 2844      seqagg-s2  0.671 / 2302
+
+2 of 2 uncapped collapsed, 0 of 4 capped did (Fisher p ~ 0.07). Only caponly is
+a clean cap-only comparison though, and that is 1 arm against 1. This revises
+"the cap buys time, not safety" in fix-5k/RESULT-cap-is-not-sufficient.md: it
+does not prevent DIVERGENCE, but it may well prevent the terminal COLLAPSE.
+
 ## The research question
 
 ### 1. Compression is real. Its cost is between 0 and 0.06 and we cannot narrow it
