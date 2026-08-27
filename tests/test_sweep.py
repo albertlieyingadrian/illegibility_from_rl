@@ -118,3 +118,21 @@ def test_standalone_arm_does_not_track_later_base_edits(tmp_path):
     fake_base.write_text(fake_base.read_text().replace("  lr: 1.0e-6", "  lr: 5.0e-6"))
     assert config.load(inlined).actor.lr == 1.0e-6, "standalone arm followed base"
     assert config.load(linked).actor.lr == 5.0e-6, "extends arm did not follow base"
+
+
+def test_base_is_snapshotted_into_the_sweep_dir(tmp_path):
+    """A sweep should say what base it was written against without anyone
+    having to diff arm configs against each other to subtract the axes."""
+    base = tmp_path / "base.yaml"
+    base.write_text((ROOT / "modal_infra/configs/base.yaml").read_text())
+    sweep._snapshot_base(tmp_path, base)
+
+    snap = tmp_path / "base.snapshot.yaml"
+    assert snap.exists()
+    text = snap.read_text()
+    # the banner must say it is inert, or someone will edit it expecting effect
+    assert "nothing reads this file" in text
+    assert "SNAPSHOT of base.yaml" in text
+    # and it must actually contain the base, not just the banner
+    assert "ppo_mini_batch_size" in text
+    assert "max_penalty" in text

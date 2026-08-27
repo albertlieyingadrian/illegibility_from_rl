@@ -229,6 +229,11 @@ runs/**
 # negation or git will not descend into them to find the files.
 !runs/*/*/
 !runs/*/*/config.yaml
+# The base config as it stood when the sweep was written. NOT backfilled to
+# main-5k or fix-5k: main-5k predates the answer_length cap, so a copy made
+# today would misrepresent it. Their arm configs are standalone and inline the
+# base they actually ran, which is the authoritative record either way.
+!runs/*/base.snapshot.yaml
 # The held-out numbers every RESULT-*.md quotes. A few KB each, and without them
 # the writeups cite figures that exist nowhere in the repo.
 !runs/*/evals.csv

@@ -256,6 +256,35 @@ def launch(paths: list[Path], root: Path) -> None:
     launcher.train_many([load(p) for p in paths], root=root)
 
 
+def _snapshot_base(sweep_dir: Path, base_config: Path) -> None:
+    """Copy the base config into the sweep directory, stamped with its commit.
+
+    The arms are standalone, so the base is already inlined 18 times over -- but
+    reading "what was base when this sweep ran" then means diffing arm configs
+    against each other to subtract the sweep axes. One file answers it directly.
+
+    Written every time the sweep script runs, so it tracks base.yaml until the
+    arms are launched and then stops being a moving target.
+    """
+    import subprocess
+
+    try:
+        sha = subprocess.run(
+            ["git", "log", "-1", "--format=%h %ad", "--date=short", "--",
+             str(base_config)],
+            capture_output=True, text=True, timeout=30, cwd=base_config.parent,
+        ).stdout.strip() or "uncommitted"
+    except Exception:
+        sha = "unknown"
+    banner = (
+        f"# SNAPSHOT of {base_config.name} as of commit {sha}.\n"
+        f"# Provenance only -- nothing reads this file. The arms in this\n"
+        f"# directory are standalone and already inline it; editing this copy\n"
+        f"# changes nothing. To change the sweep, edit sweep.py and re-run it.\n"
+    )
+    (sweep_dir / "base.snapshot.yaml").write_text(banner + base_config.read_text())
+
+
 def main(sweep_dir: Path, base_config: Path, axes: list[Axis],
          root: Path, header: str = "", standalone: bool = False) -> None:
     ap = argparse.ArgumentParser(description=f"sweep: {sweep_dir.name}")
@@ -264,6 +293,7 @@ def main(sweep_dir: Path, base_config: Path, axes: list[Axis],
     a = ap.parse_args()
 
     paths = write_arms(sweep_dir, base_config, axes, header, standalone)
+    _snapshot_base(sweep_dir, base_config)
     print(f"sweep '{sweep_dir.name}': {len(paths)} arm(s)")
     for p in paths:
         print(f"  {p.parent.name}")
