@@ -123,11 +123,15 @@ def test_standalone_arm_does_not_track_later_base_edits(tmp_path):
 def test_base_is_snapshotted_into_the_sweep_dir(tmp_path):
     """A sweep should say what base it was written against without anyone
     having to diff arm configs against each other to subtract the axes."""
-    base = tmp_path / "base.yaml"
+    external = tmp_path / "configs"
+    external.mkdir()
+    base = external / "base.yaml"
     base.write_text((ROOT / "modal_infra/configs/base.yaml").read_text())
-    sweep._snapshot_base(tmp_path, base)
+    sweep_dir = tmp_path / "my-sweep"
+    sweep_dir.mkdir()
+    sweep._snapshot_base(sweep_dir, base)
 
-    snap = tmp_path / "base.snapshot.yaml"
+    snap = sweep_dir / "base.snapshot.yaml"
     assert snap.exists()
     text = snap.read_text()
     # the banner must say it is inert, or someone will edit it expecting effect
@@ -136,3 +140,14 @@ def test_base_is_snapshotted_into_the_sweep_dir(tmp_path):
     # and it must actually contain the base, not just the banner
     assert "ppo_mini_batch_size" in text
     assert "max_penalty" in text
+
+
+def test_a_sweep_that_pins_its_own_base_is_not_snapshotted(tmp_path):
+    """When BASE_CONFIG points inside the sweep directory the base is already
+    pinned there. Copying it onto itself adds a redundant second file, and the
+    snapshot banner ("nothing reads this file") would be false of the pinned
+    copy that sweep.py does read."""
+    base = tmp_path / "base.yaml"
+    base.write_text((ROOT / "modal_infra/configs/base.yaml").read_text())
+    sweep._snapshot_base(tmp_path, base)
+    assert not (tmp_path / "base.snapshot.yaml").exists()

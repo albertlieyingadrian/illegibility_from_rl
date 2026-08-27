@@ -263,10 +263,17 @@ def _snapshot_base(sweep_dir: Path, base_config: Path) -> None:
     reading "what was base when this sweep ran" then means diffing arm configs
     against each other to subtract the sweep axes. One file answers it directly.
 
+    Skipped when the sweep already PINS its base by pointing BASE_CONFIG at a
+    copy inside its own directory -- snapshotting a file onto itself just adds a
+    second copy, and the "nothing reads this file" banner would then be a lie.
+
     Written every time the sweep script runs, so it tracks base.yaml until the
     arms are launched and then stops being a moving target.
     """
     import subprocess
+
+    if base_config.resolve().parent == sweep_dir.resolve():
+        return
 
     try:
         sha = subprocess.run(
