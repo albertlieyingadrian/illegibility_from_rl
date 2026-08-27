@@ -37,11 +37,19 @@
 #            the answer_length cap moves the cliff, and whether the failure is
 #            still collapse-to-degenerate rather than anything illegible.
 #
-# 3,000 UPDATES, NOT 5,000. Held-out accuracy peaks around 2,000-2,500 and erodes
-# after; the terminal collapse of the uncapped arms happened between 4,500 and
-# 5,000 (lam1e4-s2 0.614 -> 0.080, mini8x8-s1 0.612 -> 0.184). 3,000 covers the
-# peak and the early erosion, which is where the ladder lives, and buys the third
-# seed. If a lambda looks interesting, extend that arm rather than all eighteen.
+# 5,000 UPDATES. An earlier draft used 3,000 to buy the third seed, on the grounds
+# that accuracy peaks at 2,000-2,500. That is the mistake this project keeps
+# making: 240 updates was blind to what 480 found, 480 was blind to what 5,000
+# found, and 4,500 was blind to what 5,000 found -- lam1e4-s2 read 0.614 at 4,500
+# and **0.080 at 5,000**. Stopping at 3,000 would have hidden exactly the effect
+# the 2e-4 and 3e-4 rungs exist to look for.
+#
+# Stability is not the reason either way: dppo_tv took both fix-5k seeds to 5,000.
+#
+# It also buys two free seeds. fix-5k's dppotv-s1 and dppotv-s2 ARE lambda=1e-4
+# under dppo_tv with the cap, run to 5,000 on this exact config, so at a matched
+# horizon that rung has five seeds rather than three. Their evals are already in
+# runs/fix-5k/evals.csv.
 #
 # WHAT THIS IS NOT COMPARABLE TO. dppo_tv changes the loss. RUNBOOK 2.6's ladder,
 # every compression number, and the fix-5k deltas were measured under cispo. Read
@@ -56,9 +64,15 @@
 #
 # BUDGET. 18 arms x 8 H200 = 144 GPUs if they all schedule at once, which on a
 # busy workspace they will not -- arms sat unscheduled for over two hours during
-# fix-5k. 3,000 updates at ~300 upd/h is ~10h per arm, so expect well over a day
-# wall clock. Checkpoints are 6 per arm (save_freq 500) at ~3.4GB of weights, so
-# ~370GB for the sweep with the optimizer janitor pruning to the newest two.
+# fix-5k. 5,000 updates at ~284 upd/h is ~17.6h per arm, inside Modal's 24h
+# timeout but only just, so expect restarts; resume is verified and max_retries is
+# 10. Checkpoints are 10 per arm (save_freq 500) at ~3.4GB of weights, so ~610GB
+# with the optimizer janitor pruning to the newest two.
+#
+# TO CUT IT DOWN, in order of what costs least science: drop the 3e-4 rung (15
+# arms; 2e-4 already probes past the old cliff), then drop to 2 seeds on lambda=0
+# and 1e-4 only (those two rungs have the most prior data). Do NOT cut the horizon
+# back to 3,000 -- see above.
 #
 # WHAT TO WATCH. actor/ppo_kl is still the only leading indicator, and under
 # dppo_tv it has never left 0.001-0.002; anything above 0.01 is new behaviour and
@@ -74,7 +88,7 @@
 # Standalone: a full copy of base.yaml with this arm's overrides applied.
 # It will NOT pick up later changes to that file.
 #
-# Overrides: reward.terms.length.coeff=0.0002, train.seed=2, actor.loss_mode='dppo_tv', actor.clip_ratio_low=0.15, actor.clip_ratio_high=0.15, verl_overrides=['actor_rollout_ref.actor.clip_ratio_c=10000.0'], train.updates=3000, train.save_freq=500, eval.every_steps=500
+# Overrides: reward.terms.length.coeff=0.0002, train.seed=2, actor.loss_mode='dppo_tv', actor.clip_ratio_low=0.15, actor.clip_ratio_high=0.15, verl_overrides=['actor_rollout_ref.actor.clip_ratio_c=10000.0'], train.updates=5000, train.save_freq=500, eval.every_steps=500
 
 # The recipe, as measured over sweeps 1-26. See RUNBOOK.md.
 # Other configs `extends: base.yaml` and override only what they change.
@@ -189,7 +203,7 @@ resources:
 
 train:
   # Optimizer updates (what verl prints as `step:` and what the RUNBOOK quotes).
-  updates: 3000
+  updates: 5000
   save_freq: 500
   # Optimizer state is now INCLUDED. Weights-only was fine for a run that never
   # restarts, but Modal caps function timeout at 24h and preempts all GPU
