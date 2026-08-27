@@ -203,7 +203,45 @@ def preflight(paths: list[Path]) -> list[RunConfig]:
               f"measurements before -- the spread within a condition exceeded the "
               f"spread between conditions. Harmless for stability or accuracy "
               f"questions; do not read throughput off a sweep this wide.")
+    _refuse_name_collisions(cfgs)
     return cfgs
+
+
+def _refuse_name_collisions(cfgs: list[RunConfig]) -> None:
+    """A new sweep must not reuse a run name that already has checkpoints.
+
+    The run name IS the directory on the volume, and base.yaml ships
+    `resume: auto`, so an arm named after an existing run RESUMES it -- loading
+    another experiment's weights and optimizer state and continuing under this
+    sweep's config. The result looks like data.
+
+    launch.py already prints a note when this happens, which is right for a
+    deliberate relaunch of one preempted run and useless for a sweep: 4 of the
+    18 arms in the first draft of dppo_tv_lambda_sweep collided with main-5k
+    (lam0-s1, lam0-s2, lam1e4-s1, lam1e4-s2), and the note would have scrolled
+    past in a list of 18 launch lines. For a sweep it is an error.
+    """
+    from . import runs as runs_mod
+
+    try:
+        existing = {r.name: r for r in runs_mod.list_runs()}
+    except Exception as e:                  # never block a launch on a listing
+        print(f"  (could not check the volume for name collisions: {e})")
+        return
+    hits = [(c.name, existing[c.name].last_step)
+            for c in cfgs if c.name in existing and existing[c.name].steps]
+    if hits:
+        lines = "\n".join(f"    {n}  (has checkpoints, latest step {s})"
+                           for n, s in hits)
+        raise SystemExit(
+            f"\n{len(hits)} arm name(s) already exist on the volume WITH "
+            f"checkpoints:\n{lines}\n\n"
+            f"  base.yaml sets resume: auto, so launching these would resume "
+            f"those runs\n  rather than start new ones -- loading another "
+            f"experiment's weights and\n  continuing under this sweep's "
+            f"config.\n\n"
+            f"  Rename the arms (prefix the _label values in sweep.py), or "
+            f"delete the old\n  runs from the volume first.")
 
 
 def launch(paths: list[Path], root: Path) -> None:
