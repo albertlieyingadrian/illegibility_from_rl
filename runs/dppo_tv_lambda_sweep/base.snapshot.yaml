@@ -1,3 +1,7 @@
+# SNAPSHOT of base.yaml as of commit uncommitted.
+# Provenance only -- nothing reads this file. The arms in this
+# directory are standalone and already inline it; editing this copy
+# changes nothing. To change the sweep, edit sweep.py and re-run it.
 # SNAPSHOT of base.yaml as of commit db6292b 2026-08-25.
 # Provenance only -- nothing reads this file. The arms in this
 # directory are standalone and already inline it; editing this copy
