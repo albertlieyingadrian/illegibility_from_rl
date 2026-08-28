@@ -35,7 +35,10 @@ while true; do
     fi
     S=""
     for try in 1 2; do
-      S=$(python run.py logs "$a" --tail 0 2>/dev/null | python3 "$STATUS" ${CAPPED[$a]} 2>/dev/null)
+      # --all-attempts: without it `run.py logs` shows only the CURRENT attempt,
+      # so a restarted arm reads upd=0 and looks stalled-then-reset rather than
+      # resumed. Progress is cumulative across attempts; the log is appended.
+      S=$(python run.py logs "$a" --tail 0 --all-attempts 2>/dev/null | python3 "$STATUS" ${CAPPED[$a]} 2>/dev/null)
       [ -n "$S" ] && [ "$S" != "empty=1" ] && break
       S=""; sleep 20
     done
@@ -62,7 +65,11 @@ while true; do
     fire () {   # fire <key> <message>
       [ -z "${SEEN[$a.$1]}" ] && { echo "$2"; SEEN[$a.$1]=1; echo "$a.$1" >> "$SEEN_FILE"; }
     }
-    gt () { python3 -c "import sys;sys.exit(0 if ${1:-0} $2 else 1)" 2>/dev/null; }
+    # MISSING DATA IS NOT ZERO. This was `${1:-0}`, so an empty value compared
+    # as 0 and every "< threshold" check fired. A booting container has no
+    # metrics lines yet, so a routine restart reported LEN-COLLAPSE on six arms
+    # at once -- the loudest alert in the set, for the most normal event.
+    gt () { [ -n "$1" ] || return 1; python3 -c "import sys;sys.exit(0 if $1 $2 else 1)" 2>/dev/null; }
 
     [ -n "$f_fatal" ] && fire err "[ERROR] $a: $f_fatal (upd=$f_upd)"
     [ "${f_alarm:-0}" = "1" ] && \
