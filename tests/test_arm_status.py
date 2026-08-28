@@ -146,6 +146,23 @@ def test_absorbing_state_is_detected(stat):
         assert stat(arm)["dead"] == 0, f"{arm} was healthy at its cached snapshot"
 
 
+def test_upd_is_the_latest_value_not_the_maximum(monkeypatch):
+    """After a resume the newest lines carry LOWER step numbers than the peak
+    reached before the restart. Taking the max makes a recovering arm look
+    frozen -- tv-lam11e5-s3 read 2428 for an hour while actually at 2374."""
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py"])
+    log = "\n".join([
+        "step:1200 - training/global_step:2400.0 - actor/grad_norm:0.3",
+        "step:1214 - training/global_step:2428.0 - actor/grad_norm:0.3",
+        "[FullyAsyncTrainer] Setting global step to 2000",      # <- restart
+        "step:1150 - training/global_step:2300.0 - actor/grad_norm:0.3",
+        "step:1187 - training/global_step:2374.0 - actor/grad_norm:0.3",
+    ])
+    s = arm_status.status(log)
+    assert s["upd"] == 2374, "must report where the arm IS"
+    assert s["upd_max"] == 2428, "the peak is still available separately"
+
+
 def test_booting_is_distinguished_from_wedged(monkeypatch):
     """Six arms resuming after a capacity stall all reported STALLED, because
     only the update count was consulted and a resuming arm sits at the same

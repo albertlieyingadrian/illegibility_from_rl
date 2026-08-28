@@ -93,8 +93,14 @@ def status(text: str) -> dict[str, object]:
         # to catch. The watcher reads the arm's config.yaml and passes --capped.
         "capped": int("--capped" in sys.argv),
     }
-    gs = series(rows, "training/global_step")
-    out["upd"] = int(gs[-1][1]) if gs else 0
+    # The LAST value written, in file order -- not the maximum. After a resume
+    # the newest lines carry LOWER numbers than the pre-restart peak, so a max
+    # reads frozen at the old high-water mark for however long re-covering the
+    # lost ground takes. tv-lam11e5-s3 sat at 2428 for an hour while its current
+    # attempt climbed from ~2000 to 2374.
+    tail = re.findall(r"training/global_step:(\d+)", text)
+    out["upd"] = int(tail[-1]) if tail else 0
+    out["upd_max"] = max((int(x) for x in tail), default=0)
     q = _minutes_since_last_log(text)
     out["quiet_min"] = "" if q is None else round(q, 1)
     if not rows:
