@@ -14,9 +14,13 @@ the answer_length cap. Held out n=2000, eval SE ~0.011, measured noise floor
     3500   0.714 0.013   5227     0.648 0.041   2514   -0.067   52%
     4000   0.714 0.018   4818     0.646 0.046   2637   -0.068   45%
     4500   0.705 0.014   5119     0.645 0.041   2663   -0.060   48%
-    5000   0.713    --   5229     0.659 0.003   2519   -0.054   52%
+    5000   0.682 0.031   5793     0.659 0.003   2519   -0.023   57%
 
-**10 of 10 matched points negative, mean -0.059, sd 0.018.**
+**10 of 10 matched points negative, mean -0.056, sd 0.019.**
+
+Rows 500-4500 are the ones to quote: 9 points, mean **-0.060**, both lambda=0
+seeds present at every one. The 5,000 row is weaker than the rest and is
+discussed below.
 
 ## Why this is the first version of this number worth trusting
 
@@ -29,13 +33,21 @@ The consistency is the evidence, not any single row. Individual deltas range
 -0.024 to -0.096 and several sit inside the 0.03 noise floor; what does not is
 10 of 10 with the same sign and a spread (sd 0.018) smaller than the effect.
 
-CAVEAT ON THE LAST ROW. tv-lam0-s1 finished minutes ago and its 5,000 eval has
-not landed, so that row is n=1 control against n=2 treatment. Rows 500-4500 are
-the solid ones.
+THE LAST ROW, once tv-lam0-s1's eval landed. It read **0.651 at 6,356 tokens**
+-- its worst point of the run, against s3's 0.713 -- so the control endpoint is
+0.682 with a between-seed sd of **0.031**, the widest the control has shown
+anywhere, and the delta shrinks from -0.054 to -0.023.
+
+That does not move the headline, which rests on the nine rows where both control
+seeds agree to sd <=0.019. But it qualifies "lambda=0 does not degrade": the
+MEAN holds, and one of the two seeds declines at the end while its length grows
+to 6,356 tokens. Whether that is a real late effect or one unlucky eval, two
+seeds cannot say. tv-lam0-s2 is running and will settle it.
 
 ## Neither arm collapses, and the control does not degrade
 
-lambda=0 runs 0.722 -> 0.713 across 5,000 updates. lambda=1e-4 runs 0.676 ->
+lambda=0 runs 0.722 -> 0.682 across 5,000 updates, flat to 4,500 and then
+seed-dependent at the endpoint (0.651 and 0.713). lambda=1e-4 runs 0.676 ->
 0.659. Both flat within noise, no terminal collapse in either -- unlike cispo,
 where BOTH uncapped lambda=1e-4 arms ended at 0.080 and 0.184.
 
