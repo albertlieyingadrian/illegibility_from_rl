@@ -18,6 +18,9 @@ import statistics as st
 import sys
 
 STEP = re.compile(r"step:(\d+) - ")
+# verl and vLLM both stamp lines; any of these means the container is ALIVE,
+# even when it is booting and has emitted no metrics yet.
+TIMESTAMP = re.compile(r"(\d{4}-)?(\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
 # Interesting because it is the ONLY leading indicator for the off-policy
 # runaway, which is invisible in reward and entropy until it is over.
 ALARM = re.compile(r"\[alarm\]")
@@ -52,6 +55,30 @@ def series(rows, key) -> list[tuple[int, float]]:
     return sorted((2 * s, r[key]) for s, r in rows.items() if key in r)
 
 
+def _minutes_since_last_log(text: str) -> float | None:
+    """How long since the container last wrote ANYTHING.
+
+    Update count alone cannot tell a booting arm from a wedged one: both sit at
+    the same number. A booting arm is still emitting vLLM and Ray lines, a
+    wedged or descheduled one is silent. Six arms resuming after a capacity
+    stall all reported STALLED because only the update count was consulted.
+    """
+    import datetime as dt
+
+    stamps = TIMESTAMP.findall(text[-200_000:]) or TIMESTAMP.findall(text)
+    if not stamps:
+        return None
+    last = stamps[-1][1].replace("T", " ")
+    now = dt.datetime.utcnow()
+    try:
+        when = dt.datetime.strptime(f"{now.year}-{last}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    if when > now + dt.timedelta(hours=1):     # log wrote late last year
+        when = when.replace(year=now.year - 1)
+    return (now - when).total_seconds() / 60.0
+
+
 def status(text: str) -> dict[str, object]:
     rows = parse(text)
     out: dict[str, object] = {
@@ -68,6 +95,8 @@ def status(text: str) -> dict[str, object]:
     }
     gs = series(rows, "training/global_step")
     out["upd"] = int(gs[-1][1]) if gs else 0
+    q = _minutes_since_last_log(text)
+    out["quiet_min"] = "" if q is None else round(q, 1)
     if not rows:
         return out
 

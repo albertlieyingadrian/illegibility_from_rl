@@ -146,6 +146,29 @@ def test_absorbing_state_is_detected(stat):
         assert stat(arm)["dead"] == 0, f"{arm} was healthy at its cached snapshot"
 
 
+def test_booting_is_distinguished_from_wedged(monkeypatch):
+    """Six arms resuming after a capacity stall all reported STALLED, because
+    only the update count was consulted and a resuming arm sits at the same
+    number for the whole ~8min vLLM boot. A booting container is still WRITING;
+    a descheduled one is silent. quiet_min is what separates them."""
+    import datetime as dt
+    now = dt.datetime.utcnow()
+    fresh = (now - dt.timedelta(minutes=2)).strftime("%m-%d %H:%M:%S")
+    stale = (now - dt.timedelta(minutes=90)).strftime("%m-%d %H:%M:%S")
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py"])
+
+    # booting: no metrics lines at all, but writing vLLM output right now
+    boot = f"INFO:{fresh}:EngineCore starting\nINFO:{fresh}:Aborted 0 requests"
+    s = arm_status.status(boot)
+    assert s["upd"] == 0
+    assert s["quiet_min"] < 10, "a booting arm must not look silent"
+
+    # wedged: same lack of progress, but nothing written for 90 minutes
+    s = arm_status.status(f"INFO:{stale}:EngineCore starting")
+    assert s["quiet_min"] > 60, "a silent arm must look silent"
+
+
 def test_empty_log_does_not_look_healthy():
-    assert arm_status.status("") == {
-        "alarm": 0, "fatal": "", "done": 0, "seqagg": 0, "capped": 0, "upd": 0}
+    s = arm_status.status("")
+    assert s["upd"] == 0 and s["done"] == 0 and s["alarm"] == 0
+    assert s["quiet_min"] == "", "no timestamps -> unknown, not zero"

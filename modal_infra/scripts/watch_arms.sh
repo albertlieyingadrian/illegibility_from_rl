@@ -101,9 +101,13 @@ while true; do
     if [ -z "${LAST[$a]+x}" ]; then
       :
     elif [ "$f_upd" = "${LAST[$a]}" ]; then
-      STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))          # 2 polls rides out a
-      [ "${STALL[$a]}" -ge 2 ] && \
-        fire stall "[STALLED] $a stuck at upd=$f_upd for ${STALL[$a]} polls"   # ~8min vLLM boot
+      STALL[$a]=$(( ${STALL[$a]:-0} + 1 ))
+      # A static update count is NOT enough. An arm resuming from a checkpoint
+      # sits at the same number for the whole ~8min vLLM boot while writing
+      # plenty of log; a descheduled one writes nothing. Require both.
+      if [ "${STALL[$a]}" -ge 2 ] && gt "$f_quiet_min" "> 15"; then
+        fire stall "[STALLED] $a stuck at upd=$f_upd for ${STALL[$a]} polls AND silent for ${f_quiet_min}min"
+      fi
     else
       STALL[$a]=0; unset SEEN[$a.stall]
       sed -i "/^${a}\.stall$/d" "$SEEN_FILE" 2>/dev/null
@@ -111,7 +115,7 @@ while true; do
     LAST[$a]=$f_upd
     unset f_upd f_grad_max f_grad_max_at f_alarm f_fatal f_done f_degraded_at \
           f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped \
-          f_degraded_score f_degraded_peak f_dead
+          f_degraded_score f_degraded_peak f_dead f_quiet_min
   done
   [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
   [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"
