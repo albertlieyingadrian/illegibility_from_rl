@@ -1,0 +1,17 @@
+{
+  "run": "b2048-s3",
+  "step": 875,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 2048,
+  "acc": 0.446,
+  "cond_acc": 0.6893039049235993,
+  "trunc": 0.411,
+  "mean_tokens": 1583.2505,
+  "mean_think_tokens": 1577.596,
+  "mean_answer_tokens": 4.422,
+  "mean_reward": 0.437156,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

@@ -1,0 +1,17 @@
+{
+  "run": "wb1024-s2",
+  "step": 500,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 1024,
+  "acc": 0.3,
+  "cond_acc": 0.5784883720930233,
+  "trunc": 0.484,
+  "mean_tokens": 829.916,
+  "mean_think_tokens": 824.9625,
+  "mean_answer_tokens": 3.912,
+  "mean_reward": 0.292176,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

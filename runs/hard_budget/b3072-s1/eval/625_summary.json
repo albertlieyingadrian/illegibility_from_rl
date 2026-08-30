@@ -1,0 +1,17 @@
+{
+  "run": "b3072-s1",
+  "step": 625,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 3072,
+  "acc": 0.553,
+  "cond_acc": 0.7789776817854571,
+  "trunc": 0.3055,
+  "mean_tokens": 2130.971,
+  "mean_think_tokens": 2124.2485,
+  "mean_answer_tokens": 5.312,
+  "mean_reward": 0.542376,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

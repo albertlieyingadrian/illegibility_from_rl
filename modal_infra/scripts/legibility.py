@@ -85,8 +85,16 @@ def main() -> None:
         jobs = []
         for arm in sorted(a for a in os.listdir(d)
                           if os.path.isdir(os.path.join(d, a))):
-            names = [os.path.basename(e.path)
-                     for e in retry(vol.listdir, f"runs/{arm}/eval")]
+            try:
+                names = [os.path.basename(e.path)
+                         for e in retry(vol.listdir, f"runs/{arm}/eval")]
+            except modal.exception.NotFoundError:
+                # A cancelled arm has a local config directory and no eval dir
+                # on the volume. runs/hard_budget's three b1024 arms were killed
+                # before their first checkpoint, and the unguarded listdir took
+                # the whole sweep's scan down with them.
+                print(f"  {arm:<15} no eval dir on the volume, skipping")
+                continue
             jobs += [(arm, int(n.split(".")[0])) for n in names
                      if re.fullmatch(r"\d+\.jsonl", n)]
         print(f"{d}: {len(jobs)} checkpoint(s)", flush=True)
