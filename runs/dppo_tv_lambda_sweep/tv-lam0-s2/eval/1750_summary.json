@@ -1,0 +1,19 @@
+{
+  "run": "tv-lam0-s2",
+  "step": 1750,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.7185,
+  "cond_acc": 0.7762162162162162,
+  "trunc": 0.075,
+  "mean_tokens": 4404.5285,
+  "mean_think_tokens": 4395.562,
+  "mean_answer_tokens": 7.0935,
+  "mean_reward": 0.7043130000000108,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3",
+  "mean_reward_as_scored": 0.21991908999999998,
+  "rescored": 0.00010998
+}

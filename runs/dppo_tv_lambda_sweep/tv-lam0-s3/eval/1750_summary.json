@@ -1,0 +1,17 @@
+{
+  "run": "tv-lam0-s3",
+  "step": 1750,
+  "n": 2000,
+  "n_prompts": 500,
+  "n_samples": 4,
+  "temperature": 1.0,
+  "max_tokens": 8192,
+  "acc": 0.727,
+  "cond_acc": 0.8009922822491731,
+  "trunc": 0.093,
+  "mean_tokens": 4011.9175,
+  "mean_think_tokens": 4003.114,
+  "mean_answer_tokens": 6.9365,
+  "mean_reward": 0.713127,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+}

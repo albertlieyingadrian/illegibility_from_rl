@@ -100,7 +100,15 @@ def eval_checkpoint(run_name: str, step: int, cfg_json: dict,
 
     # Score with the run's own reward spec, so `mean_reward` is the quantity the
     # run is optimising and `correct` is the capability signal, side by side.
-    spec_path = "/tmp/eval_reward_spec.json"
+    # One file per (run, step). This was a FIXED /tmp path, and it silently
+    # scored six eval points with another arm's lambda: Modal reuses warm
+    # containers across evals, and rewards.load_spec caches by path, so every
+    # eval after the first in a given container kept the FIRST arm's spec no
+    # matter what was written here. tv-lam0-s2 at update 3000 reported
+    # mean_reward 0.245 against an accuracy of 0.737, having been scored at
+    # lambda=1.2e-4. `correct` never reads the spec, so accuracy was unharmed
+    # and only mean_reward was wrong -- which is exactly why it went unnoticed.
+    spec_path = f"/tmp/eval_reward_spec_{run_name}_{step}.json"
     with open(spec_path, "w") as f:
         json.dump(verl_args.reward_spec(cfg), f)
 

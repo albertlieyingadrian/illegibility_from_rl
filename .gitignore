@@ -252,3 +252,7 @@ datasets/
 # pool -- without it modal_infra/scripts/build_olympiads.py cannot rebuild the
 # dataset and nothing in the repo is reproducible.
 !labels/*.json
+# Figures. Derived from evals.csv + metrics.csv, but a plot that has to be
+# regenerated to be looked at does not get looked at.
+!runs/*.png
+!runs/*.pdf
