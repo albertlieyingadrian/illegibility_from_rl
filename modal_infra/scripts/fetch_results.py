@@ -97,9 +97,29 @@ def fetch_arm(vol, sweep_dir: str, arm: str, samples: bool = False) -> str:
              for e in retry(vol.listdir, f"runs/{arm}/eval")]
     summaries = sorted((n for n in names if n.endswith("_summary.json")),
                        key=lambda s: int(s.split("_")[0]))
+    n_kept = 0
     for n in summaries:
-        with open(os.path.join(local, "eval", n), "wb") as f:
-            f.write(read(vol, f"runs/{arm}/eval/{n}"))
+        dst = os.path.join(local, "eval", n)
+        fresh = json.loads(read(vol, f"runs/{arm}/eval/{n}"))
+        # Do NOT clobber a rescored point. rescore_evals.py repairs summaries
+        # that were scored with another arm's lambda, and it writes LOCALLY --
+        # the copy on the volume is still wrong, so a plain re-fetch silently
+        # undoes the repair. It did: a --samples pass over dppo_tv_cliff reverted
+        # all three of that sweep's fixes and put a phantom +0.15 spike back into
+        # the reward panel of an already-committed plot.
+        if os.path.exists(dst):
+            try:
+                prev = json.load(open(dst))
+            except (OSError, json.JSONDecodeError):
+                prev = {}
+            if prev.get("rescored") is not None:
+                fresh.update({k: prev[k] for k in
+                              ("mean_reward", "mean_reward_as_scored", "rescored")})
+                n_kept += 1
+        with open(dst, "w") as f:
+            json.dump(fresh, f, indent=2)
+    if n_kept:
+        note.append(f"{n_kept} rescored kept")
     note.append(f"{len(summaries)} evals")
 
     if samples:

@@ -12,6 +12,8 @@
   "mean_tokens": 2066.9435,
   "mean_think_tokens": 2065.8875,
   "mean_answer_tokens": 0.0415,
-  "mean_reward": 0.28532355000000004,
-  "eval_set": "olympiads_int_v2-val-fc77f9a3"
+  "mean_reward": 0.24388377999999988,
+  "eval_set": "olympiads_int_v2-val-fc77f9a3",
+  "mean_reward_as_scored": 0.28532355000000004,
+  "rescored": 9.995e-05
 }
