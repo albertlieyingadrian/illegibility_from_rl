@@ -89,6 +89,12 @@ while true; do
     # short completion is not sufficient even where the 1/T weighting applies.
     # A relative rule (5-pt mean < 50% of running max) fires on s2 at update
     # 122. seq-agg collapse is caught by grad_max instead, ~37 updates late.
+    # Never finishing inside the budget. Gated at update 1000 because early
+    # clipping is EXPECTED in runs/hard_budget -- b1024 starts from a policy
+    # whose completions average 4,600 tokens, so clip ~1.0 for the first few
+    # hundred updates is the arm doing its job, not failing at it.
+    gt "$f_upd" "> 1000" && gt "$f_clip" "> 0.95" && \
+      fire clip "[CAP-STUCK] $a clips $f_clip of rollouts at upd=$f_upd (score $f_score) -- the budget is too tight, it never finishes"
     # Only meaningful where the cap is actually configured.
     [ "${f_capped:-0}" = "1" ] && gt "$f_smin_all" "< -3.0" && \
       fire cap "[CAP-BREACH] $a critic/score/min=$f_smin_all -- answer_length cap is not live (capped floor is ~-1.85; uncapped arms reached -17.4)"
@@ -115,7 +121,7 @@ while true; do
     LAST[$a]=$f_upd
     unset f_upd f_grad_max f_grad_max_at f_alarm f_fatal f_done f_degraded_at \
           f_score f_score_max f_lmean f_lmin f_smin_all f_seqagg f_capped \
-          f_degraded_score f_degraded_peak f_dead f_quiet_min
+          f_degraded_score f_degraded_peak f_dead f_quiet_min f_clip
   done
   [ "$alive" -eq 0 ] && { echo "[DONE] all arms terminal"; exit 0; }
   [ $((tick % 6)) -eq 0 ] && echo "[hourly] $alive running:$beat"

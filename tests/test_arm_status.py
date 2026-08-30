@@ -189,3 +189,22 @@ def test_empty_log_does_not_look_healthy():
     s = arm_status.status("")
     assert s["upd"] == 0 and s["done"] == 0 and s["alarm"] == 0
     assert s["quiet_min"] == "", "no timestamps -> unknown, not zero"
+
+
+def test_clip_ratio_is_reported(stat, monkeypatch):
+    """runs/hard_budget's failure mode: an arm that never finishes inside its
+    cap sits at clip ~1.0 with score ~0 and a response_length pinned AT the cap.
+    Every other rule reads that as a healthy long-CoT arm -- length is high,
+    grad_norm is fine -- and the degradation rule needs a peak to fall from, so
+    an arm that was never good does not trip it."""
+    assert stat("lam0-s2")["clip"] is not None
+    monkeypatch.setattr(arm_status.sys, "argv", ["arm_status.py"])
+    stuck = "\n".join(
+        f"step:{s} - training/global_step:{2*s}.0 - actor/grad_norm:0.4 - "
+        f"critic/score/mean:0.02 - response_length/mean:1020.0 - "
+        f"response_length/clip_ratio:0.99"
+        for s in range(1, 700))
+    st_ = arm_status.status(stuck)
+    assert st_["clip"] > 0.95
+    assert st_["dead"] == 0, "grad_norm is healthy; only clip identifies this"
+    assert st_["degraded_at"] == "", "never had a peak to fall from"

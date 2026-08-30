@@ -27,6 +27,18 @@ class _Base(BaseModel):
 
 class ModelConfig(_Base):
     path: str = "Qwen/Qwen3-1.7B"
+    # Where to load the TOKENIZER from, when `path` is not somewhere the
+    # launcher can reach. A warm-started arm points `path` at merged weights on
+    # the volume (`/checkpoints/runs/<arm>/hf/step_N`), which exists in the
+    # container and not on the machine doing the launching -- and the dataset is
+    # tokenized LOCALLY, before anything is spawned. transformers reads the path
+    # as a hub repo id and dies with "Repo id must be in the form ...".
+    #
+    # Splitting it out rather than special-casing container paths also keeps the
+    # dataset fingerprint stable: an RL checkpoint has the base model's
+    # tokenizer, so the parquet is byte-identical and folding `path` into the
+    # fingerprint would rebuild and re-upload it for every warm start.
+    tokenizer: str | None = None
     # Chat-template kwarg (Qwen3). False makes the model answer without a
     # <think> block at all, which is a different task, not a shorter one.
     enable_thinking: bool = True

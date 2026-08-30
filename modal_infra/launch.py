@@ -30,7 +30,12 @@ VOLUME_NAME = "illegibility"
 
 
 def _conversion_params(cfg: RunConfig, root: Path) -> dict:
-    return dict(model_path=cfg.model.path,
+    # model.tokenizer, not model.path. This runs on the LAUNCHING machine, and a
+    # warm-started arm's `path` is a container path on the volume that does not
+    # exist here. It also keeps the dataset fingerprint tied to the tokenizer
+    # rather than the weights, so warm starts reuse the uploaded parquet instead
+    # of rebuilding a byte-identical copy under a new hash.
+    return dict(model_path=cfg.model.tokenizer or cfg.model.path,
                 max_prompt_tokens=cfg.data.max_prompt_tokens,
                 system_prompt=cfg.resolved_system_prompt(root),
                 enable_thinking=cfg.model.enable_thinking)

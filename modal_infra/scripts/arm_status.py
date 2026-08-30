@@ -114,6 +114,17 @@ def status(text: str) -> dict[str, object]:
     out["smin"] = recent("critic/score/min", 60, min)
     out["lmean"] = recent("response_length/mean", 5, lambda v: sum(v) / len(v))
     out["lmin"] = recent("response_length/min", 10, min)
+    # Fraction of rollouts that hit max_response_length and were cut off. Under
+    # an 8,192 budget this is a curiosity; under runs/hard_budget it is the
+    # failure mode the sweep is most likely to hit, and nothing else detects it.
+    # A capped arm that never learns to finish sits at clip ~1.0 with score ~0
+    # and a response_length pinned AT the cap -- which reads as a perfectly
+    # healthy long-CoT arm to every other rule here, since length is high and
+    # grad_norm is fine. It is only the score that is wrong, and the degradation
+    # rule needs a peak to fall from, so an arm that is never good in the first
+    # place never trips it.
+    out["clip"] = recent("response_length/clip_ratio", 20,
+                         lambda v: sum(v) / len(v))
 
     # Whole-history extremes, which is what the watcher actually thresholds on.
     # Two reasons a recent window is not enough. A spike between two 10-minute

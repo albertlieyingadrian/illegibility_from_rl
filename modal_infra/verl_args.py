@@ -27,7 +27,7 @@ def reward_spec(cfg: RunConfig) -> dict:
     """The JSON blob written to `paths.REWARD_SPEC` and read by rewards.py."""
     return {
         "scorer": cfg.reward.scorer,
-        "tokenizer": cfg.model.path,
+        "tokenizer": cfg.model.tokenizer or cfg.model.path,
         "terms": [t.model_dump(exclude_none=True) for t in cfg.reward.terms],
     }
 
