@@ -256,3 +256,4 @@ datasets/
 # regenerated to be looked at does not get looked at.
 !runs/*.png
 !runs/*.pdf
+!runs/*/legibility.csv
